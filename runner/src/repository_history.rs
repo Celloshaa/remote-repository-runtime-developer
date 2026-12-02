@@ -673,6 +673,94 @@ impl RepositoryHistory {
         Ok(())
     }
 
+    pub(crate) fn append_review_with_owner_input_requests(
+        &self,
+        conversation_id: &str,
+        item: AutoLogItemWrite<'_>,
+        prompts: &[&str],
+    ) -> Result<bool> {
+        validate_identity("conversation", conversation_id)?;
+        validate_identity("log item", item.item_id)?;
+        validate_identity("turn", item.turn_id)?;
+        if item.kind.trim().is_empty() || item.summary.trim().is_empty() {
+            bail!("repository history log item kind/summary is empty");
+        }
+        if prompts.iter().any(|prompt| prompt.trim().is_empty()) {
+            bail!("Owner input request requires a prompt");
+        }
+        let detail_json = item.detail.map(serde_json::to_vec).transpose()?;
+        let detail_sha256 = detail_json.as_deref().map(hash);
+        let occurred_at = sql_i64(item.occurred_at)?;
+        let mut connection = self.connection()?;
+        let transaction =
+            connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing_turn: Option<String> = transaction
+            .query_row(
+                "SELECT turn_id FROM log_items WHERE item_id = ?1",
+                [item.item_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(existing_turn) = existing_turn {
+            if existing_turn == item.turn_id {
+                return Ok(false);
+            }
+            bail!("repository history log item identity belongs to another Turn");
+        }
+        let active: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM turns WHERE conversation_id=?1 AND turn_id=?2 AND status='active' AND deleted_at IS NULL)",
+            params![conversation_id, item.turn_id],
+            |row| row.get(0),
+        )?;
+        if !active {
+            bail!("Owner input request requires an active Turn");
+        }
+        let mut guidance_ordinal: i64 = transaction.query_row(
+            "SELECT COALESCE(MAX(ordinal)+1,0) FROM turn_guidance WHERE turn_id=?1",
+            [item.turn_id],
+            |row| row.get(0),
+        )?;
+        for prompt in prompts {
+            transaction.execute(
+                "INSERT INTO turn_guidance(guidance_id,turn_id,ordinal,created_at,direction,owner_text,close_after_response) VALUES(?1,?2,?3,?4,'model_to_owner',?5,0)",
+                params![
+                    Uuid::new_v4().to_string(),
+                    item.turn_id,
+                    guidance_ordinal,
+                    occurred_at,
+                    prompt.trim()
+                ],
+            )?;
+            guidance_ordinal += 1;
+        }
+        let ordinal: i64 = transaction.query_row(
+            "SELECT COALESCE(MAX(ordinal), -1) + 1 FROM log_items WHERE turn_id = ?1",
+            [item.turn_id],
+            |row| row.get(0),
+        )?;
+        let row = LogItemWrite {
+            item_id: item.item_id,
+            turn_id: item.turn_id,
+            ordinal: sql_u64(ordinal)?,
+            occurred_at: item.occurred_at,
+            kind: item.kind,
+            tool: item.tool,
+            summary: item.summary,
+            status: item.status,
+            request_preview: item.request_preview,
+            result_preview: item.result_preview,
+            detail: None,
+        };
+        insert_log_item(
+            &transaction,
+            &row,
+            detail_json.as_deref(),
+            detail_sha256.as_deref(),
+        )?;
+        transaction.commit()?;
+        Ok(true)
+    }
+
     pub(crate) fn append_artifact(&self, artifact: ArtifactWrite<'_>) -> Result<()> {
         validate_identity("artifact", artifact.artifact_id)?;
         validate_identity("turn", artifact.turn_id)?;
@@ -1122,23 +1210,6 @@ impl RepositoryHistory {
         transaction.commit()?;
         Ok(record)
     }
-
-    pub(crate) fn append_owner_input_request(&self, conversation_id: &str, turn_id: &str, prompt: &str, now: u64) -> Result<GuidanceRecord> {
-        if prompt.trim().is_empty() { bail!("Owner input request requires a prompt"); }
-        let mut connection = self.connection()?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let active: bool = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM turns WHERE conversation_id=?1 AND turn_id=?2 AND status='active' AND deleted_at IS NULL)",
-            params![conversation_id, turn_id], |row| row.get(0))?;
-        if !active { bail!("Owner input request requires an active Turn"); }
-        let ordinal: i64 = transaction.query_row("SELECT COALESCE(MAX(ordinal)+1,0) FROM turn_guidance WHERE turn_id=?1", [turn_id], |row| row.get(0))?;
-        let record = GuidanceRecord { guidance_id: Uuid::new_v4().to_string(), turn_id: turn_id.into(), ordinal: sql_u64(ordinal)?, created_at: now, direction: "model_to_owner".into(), owner_text: prompt.trim().into(), close_after_response: false, delivered_event_id: None, answer_text: None, answered_at: None };
-        transaction.execute("INSERT INTO turn_guidance(guidance_id,turn_id,ordinal,created_at,direction,owner_text,close_after_response) VALUES(?1,?2,?3,?4,?5,?6,0)",
-            params![record.guidance_id, turn_id, ordinal, sql_i64(now)?, record.direction, record.owner_text])?;
-        transaction.commit()?;
-        Ok(record)
-    }
-
     pub(crate) fn reply_to_owner_input_request(&self, conversation_id: &str, turn_id: &str, guidance_id: &str, text: &str, now: u64) -> Result<GuidanceRecord> {
         if text.trim().is_empty() { bail!("Write a reply before sending"); }
         let mut connection = self.connection()?;
@@ -2781,6 +2852,58 @@ mod tests {
         }).collect::<Vec<_>>();
         assert_eq!(threads.into_iter().filter_map(|handle| handle.join().unwrap().then_some(())).count(),1);
         drop(history);fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_same_review_persists_owner_input_request_once() {
+        let (root, history) = fixture();
+        history.ensure_conversation("chat", 1, "fixture").unwrap();
+        let (turn, _) = history
+            .ensure_turn("chat", Some("first"), Some(b"work"), 2, None)
+            .unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let threads = (0..2)
+            .map(|_| {
+                let history = history.clone();
+                let turn = turn.turn_id.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    history
+                        .append_review_with_owner_input_requests(
+                            "chat",
+                            AutoLogItemWrite {
+                                item_id: "review:result-1",
+                                turn_id: &turn,
+                                occurred_at: 3,
+                                kind: "review",
+                                tool: None,
+                                summary: "same review",
+                                status: Some("success"),
+                                request_preview: None,
+                                result_preview: None,
+                                detail: None,
+                            },
+                            &["Need the current value"],
+                        )
+                        .unwrap()
+                })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            threads
+                .into_iter()
+                .filter(|handle| handle.join().unwrap())
+                .count(),
+            1
+        );
+        let guidance = history.guidance(&turn.turn_id).unwrap();
+        assert_eq!(guidance.len(), 1);
+        assert_eq!(guidance[0].direction, "model_to_owner");
+        assert_eq!(guidance[0].owner_text, "Need the current value");
+        assert_eq!(history.log_items(&turn.turn_id).unwrap().len(), 1);
+        drop(history);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

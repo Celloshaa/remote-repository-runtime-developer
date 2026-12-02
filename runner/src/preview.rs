@@ -508,6 +508,44 @@ pub(crate) async fn run_static_view(
     }
 }
 
+fn static_view_restart_key(base: &str, completed_job_id: &str) -> String {
+    format!("{base}:restart:{completed_job_id}")
+}
+
+fn start_or_reuse_static_view_job(
+    config: &Path,
+    repository: &Path,
+    command: &str,
+    base_idempotency_key: &str,
+) -> Result<String> {
+    let mut idempotency_key = base_idempotency_key.to_owned();
+    loop {
+        match crate::host_job::start(
+            config,
+            repository,
+            &crate::execution_target::ExecutionTarget::Native,
+            command,
+            0,
+            false,
+            Some(&idempotency_key),
+        )? {
+            crate::host_job::Start::Started { job }
+            | crate::host_job::Start::Existing {
+                status: crate::host_job::Status::Running { job },
+            } => return Ok(job.job_id),
+            crate::host_job::Start::Existing {
+                status: crate::host_job::Status::Complete { job, .. },
+            } => {
+                idempotency_key =
+                    static_view_restart_key(base_idempotency_key, &job.job_id);
+            }
+            crate::host_job::Start::Existing {
+                status: crate::host_job::Status::Idle,
+            } => bail!("Static Preview job is unavailable"),
+        }
+    }
+}
+
 pub(crate) async fn ensure_static_file(
     config: &Path,
     repository: &Path,
@@ -532,26 +570,13 @@ pub(crate) async fn ensure_static_file(
         crate::host_job::STATIC_VIEW_COMMAND_PREFIX,
         serde_json::to_string(&spec)?
     );
-    let idempotency_key = format!("static-preview:{}", file.to_string_lossy());
-    let started = crate::host_job::start(
+    let base_idempotency_key = format!("static-preview:{}", file.to_string_lossy());
+    let job_id = start_or_reuse_static_view_job(
         config,
         &repository,
-        &crate::execution_target::ExecutionTarget::Native,
         &command,
-        0,
-        false,
-        Some(&idempotency_key),
+        &base_idempotency_key,
     )?;
-    let job_id = match started {
-        crate::host_job::Start::Started { job }
-        | crate::host_job::Start::Existing { status: crate::host_job::Status::Running { job } } => job.job_id,
-        crate::host_job::Start::Existing { status: crate::host_job::Status::Complete { job, .. } } => {
-            bail!("Static Preview job {} is no longer running", job.job_id)
-        }
-        crate::host_job::Start::Existing { status: crate::host_job::Status::Idle } => {
-            bail!("Static Preview job is unavailable")
-        }
-    };
     let expected = format!("job:{job_id}");
     let budget = Duration::from_secs(
         crate::core::runtime_config::RuntimeConfig::load(config)?
@@ -1127,6 +1152,50 @@ async fn browser_proxy(config: &Path, mut request: Request<Incoming>, id: &str, 
 mod tests {
     use super::*;
 
+    #[test]
+    fn static_view_restarts_after_completed_generation() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-static-preview-restart-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(root).unwrap();
+        let base = "static-preview:/repo/site/index.html";
+        let command = "static-view-fixture";
+
+        let mut completed = crate::host_job::test_running_job_for_request(
+            &root,
+            &root,
+            command,
+            0,
+            false,
+            base,
+        )
+        .unwrap();
+        let completed_id = completed.job_id().to_owned();
+        completed.complete_success().unwrap();
+
+        let next_key = static_view_restart_key(base, &completed_id);
+        let running = crate::host_job::test_running_job_for_request(
+            &root,
+            &root,
+            command,
+            0,
+            false,
+            &next_key,
+        )
+        .unwrap();
+        let expected_job_id = running.job_id().to_owned();
+
+        assert_eq!(
+            start_or_reuse_static_view_job(&root, &root, command, base).unwrap(),
+            expected_job_id
+        );
+
+        drop(running);
+        drop(completed);
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[tokio::test]
     async fn static_view_serves_landing_and_same_folder_asset() {
         let root = std::env::temp_dir().join(format!("developer-static-preview-{}", uuid::Uuid::new_v4()));

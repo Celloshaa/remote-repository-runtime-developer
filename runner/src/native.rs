@@ -2846,12 +2846,13 @@ fn persist_semantic_review(
     {
         return Ok(());
     }
-    for request in review.get("owner_input_requests").and_then(Value::as_array).into_iter().flatten() {
-        if let Some(prompt) = request.get("prompt").and_then(Value::as_str) {
-            history.append_owner_input_request(&session.id, &turn_id, prompt, now)
-                .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
-        }
-    }
+    let owner_input_requests = review
+        .get("owner_input_requests")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|request| request.get("prompt").and_then(Value::as_str))
+        .collect::<Vec<_>>();
     let summary = review
         .get("decision")
         .and_then(Value::as_str)
@@ -2869,21 +2870,35 @@ fn persist_semantic_review(
         "review_of": review_of,
         "review": review,
     });
-    history
-        .append_log_item_auto(crate::repository_history::AutoLogItemWrite {
-            item_id: &item_id,
-            turn_id: &turn_id,
-            occurred_at: crate::activity::now(),
-            kind: "review",
-            tool: None,
-            summary,
-            status: Some("success"),
-            request_preview: None,
-            result_preview: None,
-            detail: Some(&detail),
-        })
-        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
-    session.changed.notify_waiters();
+    let write = crate::repository_history::AutoLogItemWrite {
+        item_id: &item_id,
+        turn_id: &turn_id,
+        occurred_at: now,
+        kind: "review",
+        tool: None,
+        summary,
+        status: Some("success"),
+        request_preview: None,
+        result_preview: None,
+        detail: Some(&detail),
+    };
+    let inserted = if owner_input_requests.is_empty() {
+        history
+            .append_log_item_auto(write)
+            .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+        true
+    } else {
+        history
+            .append_review_with_owner_input_requests(
+                &session.id,
+                write,
+                &owner_input_requests,
+            )
+            .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?
+    };
+    if inserted {
+        session.changed.notify_waiters();
+    }
     Ok(())
 }
 
