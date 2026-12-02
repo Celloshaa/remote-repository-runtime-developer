@@ -31,6 +31,11 @@ on:
         required: false
         type: string
         default: ""
+      verified_run_id:
+        description: Exact successful verify-full workflow run required by build mode
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -47,4 +52,5 @@ jobs:
       source_sha: ${{ inputs.source_sha }}
       verify_scope: ${{ inputs.verify_scope }}
       runner_test_filter: ${{ inputs.runner_test_filter }}
+      verified_run_id: ${{ inputs.verified_run_id }}
     secrets: inherit
