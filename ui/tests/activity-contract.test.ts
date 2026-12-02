@@ -150,9 +150,11 @@ test('Handoff reset needs no Conversation and immediately installs authoritative
 test('manual active Turn close uses repository lifecycle authority and refreshes history', () => {
   const store = readFileSync('ui/src/app/store.ts', 'utf8');
   const close = store.slice(store.indexOf('  async function closeActiveRepositoryTurn('), store.indexOf('  function mergeRepositoryTurns('));
-  assert.match(close, /opened\.turn_id !== turnId/);
-  assert.match(close, /await closeRepository\(\)/);
-  assert.match(close, /await refreshRepositoryHistory\(repositoryPath\)/);
+  assert.match(close, /target\?\.status !== 'active'/);
+  assert.match(close, /await refreshRepositoryHistory\(repositoryPath, conversationId\)/);
+  assert.match(close, /refreshed\.status !== 'active'/);
+  assert.match(close, /await closeRepositoryTurn\(runner, snapshot\.project, conversationId, turnId\)/);
+  assert.match(close, /await reloadRepositoryHistoryAfterMutation\(snapshot, runner, repositoryPath\)/);
   assert.match(store, /'close_repository'/);
   assert.match(store, /closeActiveRepositoryTurn,/);
 });
