@@ -22,6 +22,8 @@ test('Live Guidance uses the same Turn data and one existing live observation as
   assert.match(guidance,/message\.direction === 'owner_to_model'/);
   assert.match(guidance,/reply_to:message\.guidance_id/);
   assert.match(guidance,/aria-label="Reply to model request"/);
+  assert.equal((guidance.match(/<p dir="auto">/g)||[]).length,4);
+  assert.equal((guidance.match(/<textarea[^>]*dir="auto"/g)||[]).length,2);
   assert.match(observation,/observeRepositoryTurn/);
   assert.match(observation,/refreshRepositoryTurn/);
   assert.doesNotMatch(console,/observeRepositoryTurn/);

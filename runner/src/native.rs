@@ -2381,6 +2381,17 @@ fn ensure_request_turn(
             .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
     }
 
+    if created {
+        crate::push::publish(
+            runner,
+            &lease.project_name,
+            &session.id,
+            &turn.turn_id,
+            crate::push::PushKind::TurnStarted,
+            crate::push::turn_event_id(crate::push::PushKind::TurnStarted, &turn.turn_id, None),
+        );
+    }
+
     Ok(turn)
 }
 
@@ -2836,6 +2847,10 @@ fn persist_semantic_review(
     let history = repository_history(runner, lease)
         .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
     let now = crate::activity::now();
+    let model_responded = review
+        .get("guidance_answers")
+        .and_then(Value::as_array)
+        .is_some_and(|answers| !answers.is_empty());
     history.answer_guidance(&turn_id, review_of, review, now)
         .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
     let item_id = format!("review:{review_of}");
@@ -2898,6 +2913,34 @@ fn persist_semantic_review(
     };
     if inserted {
         session.changed.notify_waiters();
+        if !owner_input_requests.is_empty() {
+            crate::push::publish(
+                runner,
+                &lease.project_name,
+                &session.id,
+                &turn_id,
+                crate::push::PushKind::OwnerInputRequired,
+                crate::push::review_event_id(
+                    crate::push::PushKind::OwnerInputRequired,
+                    &turn_id,
+                    review_of,
+                ),
+            );
+        }
+        if model_responded {
+            crate::push::publish(
+                runner,
+                &lease.project_name,
+                &session.id,
+                &turn_id,
+                crate::push::PushKind::ModelResponded,
+                crate::push::review_event_id(
+                    crate::push::PushKind::ModelResponded,
+                    &turn_id,
+                    review_of,
+                ),
+            );
+        }
     }
     Ok(())
 }
@@ -4895,7 +4938,22 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
                 message,
             ));
         }
-        Ok(None) => {}
+        Ok(None) => {
+            if !release_only {
+                crate::push::publish(
+                    runner,
+                    &lease.project_name,
+                    &session.id,
+                    &turn_id,
+                    crate::push::PushKind::TurnCompleted,
+                    crate::push::turn_event_id(
+                        crate::push::PushKind::TurnCompleted,
+                        &turn_id,
+                        Some(&status),
+                    ),
+                );
+            }
+        }
         Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
     }
 

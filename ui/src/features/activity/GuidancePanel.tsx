@@ -89,11 +89,12 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
       <For each={thread()}>{message => <Show
         when={message.direction === 'owner_to_model'}
         fallback={<>
-          <div class="guidance-message guidance-model guidance-request"><strong>Model</strong><p>{message.owner_text}</p></div>
+          <div class="guidance-message guidance-model guidance-request"><strong>Model</strong><p dir="auto">{message.owner_text}</p></div>
           <Show when={message.answer_text !== null} fallback={<Show when={props.active} fallback={<small class="guidance-pending">Waiting for you</small>}>
             <form class="guidance-reply" onSubmit={event => {event.preventDefault(); void reply(message);}}>
               <textarea
                 aria-label="Reply to model request"
+                dir="auto"
                 placeholder="Reply to the model…"
                 rows={2}
                 value={replies()[message.guidance_id] ?? ''}
@@ -105,20 +106,20 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
               </button>
             </form>
           </Show>}>
-            <div class="guidance-message guidance-owner"><strong>You</strong><p>{message.answer_text}</p></div>
+            <div class="guidance-message guidance-owner"><strong>You</strong><p dir="auto">{message.answer_text}</p></div>
           </Show>
         </>}
       >
-        <div class="guidance-message guidance-owner"><strong>You</strong><p>{message.owner_text}</p><Show when={message.close_after_response}><small>Close this turn after responding</small></Show></div>
+        <div class="guidance-message guidance-owner"><strong>You</strong><p dir="auto">{message.owner_text}</p><Show when={message.close_after_response}><small>Close this turn after responding</small></Show></div>
         <Show when={message.answer_text !== null} fallback={<small class="guidance-pending">Waiting for model</small>}>
-          <div class="guidance-message guidance-model"><strong>Model</strong><p>{message.answer_text}</p></div>
+          <div class="guidance-message guidance-model"><strong>Model</strong><p dir="auto">{message.answer_text}</p></div>
         </Show>
       </Show>}</For>
     </div>
     <Show when={error()}>{message => <p role="alert">{message()}</p>}</Show>
     <Show when={props.active}>
       <form class="guidance-composer" onSubmit={event => {event.preventDefault(); void send();}}>
-        <textarea aria-label="Write guidance to the model" placeholder="Write guidance to the model…" rows={3} value={text()} readOnly={sending()} onInput={event => setText(event.currentTarget.value)} onKeyDown={event => {
+        <textarea aria-label="Write guidance to the model" dir="auto" placeholder="Write guidance to the model…" rows={3} value={text()} readOnly={sending()} onInput={event => setText(event.currentTarget.value)} onKeyDown={event => {
           if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {event.preventDefault(); void send();}
         }} />
         <fieldset disabled={sending()}><legend>After responding</legend>

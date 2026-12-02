@@ -81,6 +81,7 @@ class BindingTests(unittest.TestCase):
                 {"type": "assets", "name": "ASSETS"},
                 {"type": "service", "name": "LEGACY_WINDOWS", "service": "developer", "environment": "production"},
                 {"type": "d1", "name": "OWNER_SELECTION", "id": "owner-selection-database"},
+                {"type": "kv_namespace", "name": "PUSH_SUBSCRIPTIONS", "namespace_id": "push-kv"},
             ]
         }
 
@@ -105,6 +106,31 @@ class BindingTests(unittest.TestCase):
         self.assertNotIn("DEVELOPER_RELEASE_DIGEST", baseline["plain"])
         self.assertIn({"type": "d1", "name": "OWNER_SELECTION", "id": "owner-selection-database"}, bindings)
         self.assertIn({"type": "service", "name": "LEGACY_WINDOWS", "service": "developer", "environment": "production"}, bindings)
+        self.assertIn({"type": "kv_namespace", "name": "PUSH_SUBSCRIPTIONS", "namespace_id": "push-kv"}, bindings)
+
+    def test_push_namespace_reuses_existing_or_creates_one_exact_namespace(self) -> None:
+        existing = self.settings()
+        api = mock.Mock()
+        self.assertIs(DEPLOY.ensure_push_namespace(api, "account", "developer", existing), existing)
+        api.get.assert_not_called()
+
+        missing = self.settings()
+        missing["bindings"] = [entry for entry in missing["bindings"] if entry.get("name") != "PUSH_SUBSCRIPTIONS"]
+        api = mock.Mock()
+        api.get.return_value = [{"id": "existing-kv", "title": "developer-push-subscriptions"}]
+        reused = DEPLOY.ensure_push_namespace(api, "account", "developer", missing)
+        self.assertIn({"type": "kv_namespace", "name": "PUSH_SUBSCRIPTIONS", "namespace_id": "existing-kv"}, reused["bindings"])
+        api.post_json.assert_not_called()
+
+        api = mock.Mock()
+        api.get.return_value = []
+        api.post_json.return_value = {"id": "created-kv"}
+        created = DEPLOY.ensure_push_namespace(api, "account", "developer", missing)
+        self.assertIn({"type": "kv_namespace", "name": "PUSH_SUBSCRIPTIONS", "namespace_id": "created-kv"}, created["bindings"])
+        api.post_json.assert_called_once_with(
+            "/accounts/account/storage/kv/namespaces",
+            {"title": "developer-push-subscriptions"},
+        )
 
     def test_unknown_binding_type_is_rejected(self) -> None:
         settings = self.settings()
@@ -230,6 +256,7 @@ class TransactionTests(unittest.TestCase):
                     ("previous-deployment", "previous-version"),
                 ],
             ),
+            mock.patch.object(DEPLOY, "ensure_push_namespace", return_value=settings),
             mock.patch.object(
                 DEPLOY,
                 "deployment_bindings",

@@ -40,6 +40,7 @@ mod onboarding;
 mod owner_credentials;
 mod plan;
 mod platform;
+mod push;
 #[cfg(target_os = "linux")]
 mod preview;
 mod readiness;

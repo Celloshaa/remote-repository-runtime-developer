@@ -302,7 +302,8 @@ jobs:
         run: |
           corepack pnpm --filter repository-runtime-edge exec tsc --noEmit
           corepack pnpm --filter repository-runtime-ui exec tsc --noEmit
-          node --test ui/tests/activity-contract.test.ts ui/tests/workspace-handoff.test.ts ui/tests/guidance-preview.test.ts
+          node ui/scripts/generate-pwa-icons.mjs
+          node --test ui/tests/activity-contract.test.ts ui/tests/workspace-handoff.test.ts ui/tests/guidance-preview.test.ts ui/tests/pwa-push.test.ts
           corepack pnpm --filter repository-runtime-edge exec esbuild \
             tests/shared-connector.test.ts \
             tests/preview.test.ts \
@@ -311,6 +312,7 @@ jobs:
             tests/server-transport.test.ts \
             tests/runner-inventory.test.ts \
             tests/contract-generation.test.ts \
+            tests/push-boundary.test.ts \
             tests/mcp-protocol.test.ts \
             --bundle --platform=node --format=esm --outdir=dist/transport-tests \
             --alias:cloudflare:workers=./tests/cloudflare-workers.stub.ts
@@ -321,7 +323,8 @@ jobs:
             edge/dist/transport-tests/server-entry.test.js \
             edge/dist/transport-tests/server-transport.test.js \
             edge/dist/transport-tests/runner-inventory.test.js \
-            edge/dist/transport-tests/contract-generation.test.js
+            edge/dist/transport-tests/contract-generation.test.js \
+            edge/dist/transport-tests/push-boundary.test.js
           node --test --test-name-pattern='control catalog does not duplicate' \
             edge/dist/transport-tests/mcp-protocol.test.js
 

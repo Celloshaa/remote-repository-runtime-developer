@@ -80,7 +80,7 @@ test('inspection uses Owner history and keeps fresh header state authoritative w
   assert.doesNotMatch(merge, /\.\.\.turn,/);
   assert.doesNotMatch(merge, /\.\.\.turn\.metadata/);
   assert.match(merge, /hydrated: turn\.hydrated \|\| existing\.hydrated/);
-  assert.match(consoleSource, /<Show when=\{active\(\) && continuationState\(turn\) === 'awaiting_model_continuation'\}>/);
+  assert.match(consoleSource, /<Show when=\{active\(\) && continuationState\(turn\(\)\) === 'awaiting_model_continuation'\}>/);
 });
 
 test('fresh Turn headers replace lifecycle metadata while retaining only lazy evidence', () => {
@@ -208,7 +208,7 @@ test('Turn sections request only selected evidence and live refresh never hydrat
   const panel = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
   assert.match(panel, /Loading from Runner/);
   assert.doesNotMatch(panel, /aria-label="Turn evidence"/);
-  assert.match(panel, /open\(\) && turn.hydrated/);
+  assert.match(panel, /open\(\) && turn\(\)\.hydrated/);
   assert.match(panel, /Load 20 older · lazy/);
   assert.match(panel, /Show more/);
 });
@@ -245,8 +245,8 @@ test('prompt preview stays bounded and exact prompt loads only on Show more, the
   await toggle(turn); assert.equal(expanded.T, false);
   await toggle(turn); assert.equal(calls, 1); assert.equal(expanded.T, true);
   const panel = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
-  assert.match(panel, /expandedPrompts\(\)\[turn.turn_id\] \? turn.user_prompt : promptPreview\(turn\)/);
-  assert(panel.indexOf('aria-label={`Delete Turn') < panel.indexOf('<div class="bodyhost">'));
+  assert.match(panel, /expandedPrompts\(\)\[turnId\] \? turn\(\)\.user_prompt : promptPreview\(turn\(\)\)/);
+  assert(panel.indexOf('aria-label={`Delete Turn') < panel.indexOf('<div class="bodyhost"'));
 });
 
 test('exact Turn deletion uses its own Conversation, protects active Turns and reloads authoritative history', async () => {
@@ -299,7 +299,7 @@ test('Turn artifact UI shows exhaustive count, stable refs, Open actions and unc
   const panel = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
   const artifactApi = readFileSync('ui/src/api/artifacts.ts', 'utf8');
   const routing = readFileSync('edge/src/routing.ts', 'utf8');
-  assert.match(panel, /turnArtifactCount\(turn\)/);
+  assert.match(panel, /turnArtifactCount\(turn\(\)\)/);
   assert.match(panel, /View in Preview/);
   const preview = readFileSync('ui/src/features/activity/PreviewPanel.tsx', 'utf8');
   assert.match(preview, /item.label/);

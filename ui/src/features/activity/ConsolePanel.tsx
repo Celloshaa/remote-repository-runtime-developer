@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { GuidanceConversation } from './GuidancePanel';
+import { PushNotificationControl } from './PushNotificationControl';
 import type {
   JsonObject,
   OpenRepositoryOutputHistoryTurnsItem,
@@ -396,6 +397,7 @@ export function ConsolePanel(props: Props) {
                 <span class="sub">{opened().project} repository Turn history · newest first · details load on demand</span>
               </div>
               <div class="console-actions">
+                <PushNotificationControl runner={state.selectedRunner} />
                 <button
                   class="danger-action"
                   type="button"
