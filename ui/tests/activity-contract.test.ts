@@ -23,6 +23,16 @@ test('repository observability exposes Console v4 and one current Handoff withou
   const consoleSource = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
   assert.doesNotMatch(consoleSource, /CONSOLE VISUAL ORACLE v4 · STRICT REPOSITORY SCOPE/);
   assert.match(consoleSource, /aria-label="Repository Conversation turns"/);
+  assert.doesNotMatch(consoleSource, /class="turnhead" role="button"/);
+  assert.match(consoleSource, /class="turn-disclosure"/);
+  assert.match(consoleSource, /aria-expanded=\{open\(\)\}/);
+  assert.match(consoleSource, /aria-controls=\{`turn-details-\$\{turnId\}`\}/);
+  assert.match(consoleSource, /id=\{`turn-details-\$\{turnId\}`\}/);
+  assert.match(consoleSource, /aria-label=\{`Copy Conversation ID/);
+  const observabilityCss = readFileSync('ui/src/features/activity/observability.css', 'utf8');
+  assert.match(observabilityCss, /\.turn-disclosure\{min-width:76px;height:44px/);
+  assert.match(observabilityCss, /\.id-copy\{min-height:44px/);
+  assert.match(observabilityCss, /\.turnhead-copy\{min-width:0;user-select:text/);
   assert.match(consoleSource, /User prompt/);
   assert.match(consoleSource, /Execution log/);
   assert.match(consoleSource, /View in Preview/);

@@ -433,14 +433,19 @@ export function ConsolePanel(props: Props) {
                       classList={{ active: active(), open: open() }}
                       data-repo={opened().project}
                     >
-                      <div class="turnhead" role="button" tabIndex={0} onClick={() => void toggleTurn(turn())} onKeyDown={event => {
-                        if (event.key === 'Enter' || event.key === ' ') {
-                          event.preventDefault();
-                          void toggleTurn(turn());
-                        }
-                      }}>
-                        <span class="chev">▶</span>
-                        <div>
+                      <div class="turnhead">
+                        <button
+                          class="turn-disclosure"
+                          type="button"
+                          aria-expanded={open()}
+                          aria-controls={`turn-details-${turnId}`}
+                          aria-label={open() ? 'Hide Turn details' : 'Show Turn details'}
+                          onClick={() => void toggleTurn(turn())}
+                        >
+                          <span class="chev" aria-hidden="true">▶</span>
+                          <span class="turn-disclosure-label">{open() ? 'Hide' : 'Details'}</span>
+                        </button>
+                        <div class="turnhead-copy">
                           <div class="titleline">
                             <strong>{active() ? 'CURRENT TURN' : `TURN ${position()}`}</strong>
                             <Show
@@ -464,10 +469,11 @@ export function ConsolePanel(props: Props) {
                               <span class="pill">Needs you {guidanceNeedsOwnerInput()[turnId]}</span>
                             </Show>
                           </div>
-                          <div class="identityline" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
+                          <div class="identityline">
                             <button
                               class="id-copy"
                               type="button"
+                              aria-label={`Copy Conversation ID ${turn().conversation_id}`}
                               title={`Copy Conversation ID: ${turn().conversation_id}`}
                               onClick={event => void copyIdentity(event, turn().conversation_id)}
                             >
@@ -476,6 +482,7 @@ export function ConsolePanel(props: Props) {
                             <button
                               class="id-copy"
                               type="button"
+                              aria-label={`Copy Turn ID ${turnId}`}
                               title={`Copy Turn ID: ${turnId}`}
                               onClick={event => void copyIdentity(event, turnId)}
                             >
@@ -485,7 +492,7 @@ export function ConsolePanel(props: Props) {
                           <div class="excerpt">{promptPreview(turn())}</div>
                         </div>
                         <div class="turnhead-actions">
-                          <div onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
+                          <div>
                             <Show when={confirmDeleteTurnId() === turnId} fallback={
                               <button class="danger-link" type="button" aria-label={`Delete Turn ${turnId}`}
                                 disabled={active() || state.historyLoading || Boolean(deletingTurnId()) || clearingTurns()}
@@ -509,11 +516,7 @@ export function ConsolePanel(props: Props) {
                               type="button"
                               disabled={Boolean(closingTurnId()) || state.historyLoading || clearingTurns()}
                               title="Refresh once, then close this Turn as interrupted only if it is still active. The repository work session remains available."
-                              onKeyDown={event => event.stopPropagation()}
-                              onClick={event => {
-                                event.stopPropagation();
-                                void closeTurn(turnId);
-                              }}
+                              onClick={() => void closeTurn(turnId)}
                             >
                               {closingTurnId() === turnId ? 'Closing…' : 'Close turn'}
                             </button>
@@ -533,7 +536,7 @@ export function ConsolePanel(props: Props) {
                         })}
                       /></Show>
 
-                      <div class="bodyhost">
+                      <div class="bodyhost" id={`turn-details-${turnId}`}>
                         <Show when={open() && loadingTurns()[turnId]}><p role="status">Loading from Runner…</p></Show>
                         <Show when={open() && turn().hydrated}>
                           <div class="body">
