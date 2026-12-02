@@ -1256,7 +1256,14 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
         || !access.contains("path_cookie_attribute: false")
         || !access.contains("application.domain == domain")
         || !access.contains("machine_application_domain(public_hostname, &plan.slug)")
-        || !access.contains("ensure_machine_bypass_policy(api, account_id, &machine).await?")
+        || !access.contains("push_event_application_domain(public_hostname, &plan.slug)")
+        || !access.contains("format!(\"{public_hostname}/r/{slug}/push/event\")")
+        || !access.contains(
+            "ensure_machine_credential_bypass_policy(api, account_id, &machine).await?",
+        )
+        || !access.contains(
+            "ensure_machine_credential_bypass_policy(api, account_id, &push).await?",
+        )
         || access.contains("legacy_domains")
         || access.contains("remove_duplicate_legacy_applications")
         || access.contains("format!(\"{public_hostname}/r\")")
@@ -1265,7 +1272,7 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
         fail(
             &mut failures,
             "Cloudflare Access authority",
-            "one exact-host Access application with Managed OAuth must protect the shared root UI/MCP origin; only the exact machine health exception and Runner origin may use separate Access applications",
+            "one exact-host Access application with Managed OAuth must protect the shared root UI/MCP origin; only the exact machine-health and Push-event exceptions plus the Runner origin may use separate Access applications",
         );
     }
     let edge_package = read(root, "edge/package.json")?;
