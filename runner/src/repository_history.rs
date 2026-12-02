@@ -1292,28 +1292,14 @@ impl RepositoryHistory {
     }
 
     pub(crate) fn validate_guidance_answers(&self, turn_id: &str, event: &str, review: &Value) -> Result<()> {
-        let answers = review.get("guidance_answers").and_then(Value::as_array);
-        let records = self.guidance(turn_id)?;
-        let mut seen = std::collections::HashSet::new();
-        for answer in answers.into_iter().flatten() {
-            let id = answer["guidance_id"].as_str().context("Guidance answer requires guidance_id")?;
-            let text = answer["answer"].as_str().context("Guidance answer requires answer")?;
-            if text.trim().is_empty() || !seen.insert(id) { bail!("Guidance answers must be nonempty and unique"); }
-            let record = records.iter().find(|r| r.guidance_id == id && r.direction == "owner_to_model").context("Guidance belongs to another Turn, direction, or was cleared")?;
-            if record.delivered_event_id.as_deref() != Some(event) { bail!("Guidance answer must review the exact result that delivered it"); }
-            if record.answer_text.as_deref().is_some_and(|old| old != text.trim()) { bail!("Guidance already has a different answer"); }
-        }
-        for record in records.iter().filter(|r| r.direction == "owner_to_model" && r.delivered_event_id.as_deref() == Some(event) && r.answer_text.is_none()) {
-            if !seen.contains(record.guidance_id.as_str()) { bail!("Answer all delivered Live Guidance in review.guidance_answers before continuing"); }
-            if record.close_after_response && review["turn_finalization"] != "close" { bail!("Live Guidance requests close after responding; use finalize_turn or close_repository with turn_finalization=close"); }
-        }
-        Ok(())
+        let connection = self.connection()?;
+        validate_guidance_answers_with_connection(&connection, turn_id, event, review)
     }
 
     pub(crate) fn answer_guidance(&self, turn_id: &str, event: &str, review: &Value, now: u64) -> Result<()> {
-        self.validate_guidance_answers(turn_id, event, review)?;
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        validate_guidance_answers_with_connection(&transaction, turn_id, event, review)?;
         for answer in review.get("guidance_answers").and_then(Value::as_array).into_iter().flatten() {
             transaction.execute("UPDATE turn_guidance SET answer_text=?4,answered_at=COALESCE(answered_at,?5) WHERE turn_id=?1 AND guidance_id=?2 AND delivered_event_id=?3 AND direction='owner_to_model'", params![turn_id, answer["guidance_id"].as_str(), event, answer["answer"].as_str().map(str::trim), sql_i64(now)?])?;
         }
@@ -2907,6 +2893,66 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_conflicting_guidance_answers_do_not_overwrite() {
+        let (root, history) = fixture();
+        history.ensure_conversation("chat", 1, "fixture").unwrap();
+        let (turn, _) = history
+            .ensure_turn("chat", Some("first"), Some(b"work"), 2, None)
+            .unwrap();
+        let message = history
+            .append_guidance("chat", &turn.turn_id, "Choose once", false, 3)
+            .unwrap();
+        history
+            .deliver_guidance(&turn.turn_id, "result-1")
+            .unwrap()
+            .unwrap();
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let threads = ["first", "second"]
+            .into_iter()
+            .map(|answer| {
+                let history = history.clone();
+                let turn = turn.turn_id.clone();
+                let guidance_id = message.guidance_id.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let review = json!({
+                        "turn_finalization": "continue",
+                        "guidance_answers": [{
+                            "guidance_id": guidance_id,
+                            "answer": answer
+                        }]
+                    });
+                    barrier.wait();
+                    history
+                        .answer_guidance(&turn, "result-1", &review, 4)
+                        .is_ok()
+                })
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            threads
+                .into_iter()
+                .filter_map(|handle| handle.join().unwrap().then_some(()))
+                .count(),
+            1
+        );
+        let answer = history
+            .guidance(&turn.turn_id)
+            .unwrap()
+            .into_iter()
+            .find(|record| record.guidance_id == message.guidance_id)
+            .unwrap()
+            .answer_text
+            .unwrap();
+        assert!(answer == "first" || answer == "second");
+
+        drop(history);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn clear_guidance_blocks_answered_owner_response_until_delivery() {
         let (root, history) = fixture();
         history.ensure_conversation("chat", 1, "fixture").unwrap();
@@ -4107,6 +4153,55 @@ mod tests {
     }
 }
 
+
+fn validate_guidance_answers_with_connection(
+    connection: &Connection,
+    turn_id: &str,
+    event: &str,
+    review: &Value,
+) -> Result<()> {
+    let answers = review.get("guidance_answers").and_then(Value::as_array);
+    let records = guidance_with_connection(connection, turn_id)?;
+    let mut seen = std::collections::HashSet::new();
+    for answer in answers.into_iter().flatten() {
+        let id = answer["guidance_id"]
+            .as_str()
+            .context("Guidance answer requires guidance_id")?;
+        let text = answer["answer"]
+            .as_str()
+            .context("Guidance answer requires answer")?;
+        if text.trim().is_empty() || !seen.insert(id) {
+            bail!("Guidance answers must be nonempty and unique");
+        }
+        let record = records
+            .iter()
+            .find(|record| record.guidance_id == id && record.direction == "owner_to_model")
+            .context("Guidance belongs to another Turn, direction, or was cleared")?;
+        if record.delivered_event_id.as_deref() != Some(event) {
+            bail!("Guidance answer must review the exact result that delivered it");
+        }
+        if record
+            .answer_text
+            .as_deref()
+            .is_some_and(|old| old != text.trim())
+        {
+            bail!("Guidance already has a different answer");
+        }
+    }
+    for record in records.iter().filter(|record| {
+        record.direction == "owner_to_model"
+            && record.delivered_event_id.as_deref() == Some(event)
+            && record.answer_text.is_none()
+    }) {
+        if !seen.contains(record.guidance_id.as_str()) {
+            bail!("Answer all delivered Live Guidance in review.guidance_answers before continuing");
+        }
+        if record.close_after_response && review["turn_finalization"] != "close" {
+            bail!("Live Guidance requests close after responding; use finalize_turn or close_repository with turn_finalization=close");
+        }
+    }
+    Ok(())
+}
 fn has_pending_guidance(connection: &Connection, turn_id: &str, event: &str) -> Result<bool> {
     Ok(connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM turn_guidance WHERE turn_id=?1 AND direction='owner_to_model' AND delivered_event_id=?2 AND answer_text IS NULL)",
