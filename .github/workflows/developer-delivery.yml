@@ -26,6 +26,7 @@ on:
           - linux-updater
           - runner
           - ingress-ui
+          - push-live
       runner_test_filter:
         description: Optional cargo test name/substring; valid only with verify_scope=runner
         required: false
@@ -36,6 +37,16 @@ on:
         required: false
         type: string
         default: ""
+      push_acceptance_origin:
+        description: Public Developer origin used by the hosted Push ingress acceptance
+        required: false
+        type: string
+        default: https://developer.7x0.ir
+      push_acceptance_runner:
+        description: Registered Server Runner slug used by the hosted Push ingress acceptance
+        required: false
+        type: string
+        default: developer
       artifact_transport:
         description: Canonical package publication transport; release-asset avoids Actions artifact storage
         required: false
@@ -84,6 +95,14 @@ on:
         required: false
         type: string
         default: ""
+      push_acceptance_origin:
+        required: false
+        type: string
+        default: https://developer.7x0.ir
+      push_acceptance_runner:
+        required: false
+        type: string
+        default: developer
       artifact_transport:
         required: false
         type: string
@@ -115,6 +134,8 @@ env:
   VERIFY_SCOPE: ${{ inputs.verify_scope }}
   RUNNER_TEST_FILTER: ${{ inputs.runner_test_filter }}
   VERIFIED_RUN_ID: ${{ inputs.verified_run_id }}
+  PUSH_ACCEPTANCE_ORIGIN: ${{ inputs.push_acceptance_origin }}
+  PUSH_ACCEPTANCE_RUNNER: ${{ inputs.push_acceptance_runner }}
   ARTIFACT_TRANSPORT: ${{ inputs.artifact_transport || 'actions' }}
 
 jobs:
@@ -146,7 +167,7 @@ jobs:
           case "$ARTIFACT_TRANSPORT" in actions|release-asset) ;; *) exit 2 ;; esac
           if [ "$MODE" = verify ]; then
             case "$VERIFY_SCOPE" in
-              full|generated|linux-updater|runner|ingress-ui) ;;
+              full|generated|linux-updater|runner|ingress-ui|push-live) ;;
               *) echo "Unsupported verify scope: $VERIFY_SCOPE" >&2; exit 2 ;;
             esac
             if [ -n "$RUNNER_TEST_FILTER" ] && [ "$VERIFY_SCOPE" != runner ]; then
@@ -356,6 +377,49 @@ jobs:
             edge/dist/transport-tests/push-boundary.test.js
           node --test --test-name-pattern='control catalog does not duplicate' \
             edge/dist/transport-tests/mcp-protocol.test.js
+
+      - name: Verify live Push ingress boundary
+        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'push-live') }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          origin = os.environ.get("PUSH_ACCEPTANCE_ORIGIN", "").rstrip("/")
+          runner = os.environ.get("PUSH_ACCEPTANCE_RUNNER", "")
+          if not origin.startswith("https://") or not runner:
+              raise SystemExit("Hosted Push acceptance target is unavailable")
+          url = f"{origin}/r/{runner}/push/event"
+          request = urllib.request.Request(
+              url,
+              data=b"{}",
+              method="POST",
+              headers={
+                  "Content-Type": "application/json",
+                  "X-Developer-Transport-Token": "github-hosted-intentionally-invalid",
+              },
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=15) as response:
+                  status = response.status
+                  body = response.read()
+          except urllib.error.HTTPError as error:
+              status = error.code
+              body = error.read()
+          try:
+              payload = json.loads(body.decode("utf-8"))
+          except Exception:
+              payload = {}
+
+          if status != 403 or payload.get("error") != "Forbidden":
+              raise SystemExit(
+                  "Push ingress did not reach Worker transport-token validation "
+                  f"(status={status}, error={payload.get('error')!r})"
+              )
+          print("live_push_ingress_boundary=ok")
+          PY
 
       - name: Build canonical online surface
         if: ${{ inputs.mode == 'build' }}
