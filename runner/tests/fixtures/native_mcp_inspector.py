@@ -1,6 +1,5 @@
 """Hosted interoperability check through Developer's native HTTP MCP surface."""
 
-import configparser
 import hashlib
 import io
 import json
@@ -12,6 +11,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import tomllib
 import urllib.request
 import uuid
 
@@ -31,10 +31,7 @@ def pinned_executable(url, digest, member, destination):
 def run():
     token = os.environ.pop("DEVELOPER_INSPECTOR_TOKEN")
     binary = Path(sys.argv[1]).resolve()
-    raw_pins = configparser.ConfigParser(interpolation=None)
-    raw_pins.read("release.toml")
-    pins = {section: {key: value.strip('"') for key, value in raw_pins.items(section)}
-            for section in raw_pins.sections()}
+    pins = tomllib.loads(Path("release.toml").read_text())
     repo_owner, repo_name = os.environ["GITHUB_REPOSITORY"].split("/")
     with tempfile.TemporaryDirectory(prefix="developer-inspector-") as directory:
         root = Path(directory)

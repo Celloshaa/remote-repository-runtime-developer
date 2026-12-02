@@ -242,7 +242,7 @@ jobs:
             developer-build-rust-
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        if: ${{ inputs.mode == 'build' || (inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'ingress-ui' || (inputs.verify_scope == 'runner' && inputs.runner_test_filter == ''))) }}
+        if: ${{ inputs.mode == 'build' || (inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'ingress-ui' || inputs.runner_test_filter == 'native_mcp_inspector')) }}
         with:
           node-version: ${{ env.NODE_PIN }}
 
@@ -281,13 +281,13 @@ jobs:
           python3 desktop/packaging/linux/test_deploy_online_surface.py
 
       - name: Install Browser display prerequisites
-        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'runner') }}
+        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || (inputs.verify_scope == 'runner' && inputs.runner_test_filter != 'native_mcp_inspector')) }}
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libegl-mesa0 libglx-mesa0 google-chrome-stable
 
       - name: Verify Runner behavior
-        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'runner') }}
+        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || (inputs.verify_scope == 'runner' && inputs.runner_test_filter != 'native_mcp_inspector')) }}
         env:
           FILTER: ${{ inputs.runner_test_filter }}
         run: |
@@ -298,12 +298,14 @@ jobs:
           fi
 
       - name: Verify native GitHub MCP through Inspector
-        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || (inputs.verify_scope == 'runner' && inputs.runner_test_filter == '')) }}
+        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || (inputs.verify_scope == 'runner' && inputs.runner_test_filter == 'native_mcp_inspector')) }}
         env:
           DEVELOPER_INSPECTOR_TOKEN: ${{ github.token }}
         run: |
-          cargo +"$RUST_PIN" build --locked -p repository-runner --bin repository-runner
-          python3 runner/tests/fixtures/native_mcp_inspector.py target/debug/repository-runner
+          env -u DEVELOPER_INSPECTOR_TOKEN cargo +"$RUST_PIN" build --locked -p repository-runner --bin repository-runner
+          python312=$(find "$RUNNER_TOOL_CACHE"/Python/3.12.* -path '*/x64/bin/python3' | sort -V | tail -1)
+          test -x "$python312"
+          "$python312" runner/tests/fixtures/native_mcp_inspector.py target/debug/repository-runner
 
       - name: Verify ingress and UI
         if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'ingress-ui') }}
