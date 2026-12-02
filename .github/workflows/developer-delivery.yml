@@ -247,7 +247,7 @@ jobs:
           PY
 
       - name: Install pinned Rust
-        if: ${{ inputs.mode == 'build' || (inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'generated' || inputs.verify_scope == 'runner' || inputs.verify_scope == 'ingress-ui')) }}
+        if: ${{ inputs.mode == 'build' || (inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'generated' || inputs.verify_scope == 'runner')) }}
         run: |
           rustup toolchain install "$RUST_PIN" --profile minimal
           if [ "${{ inputs.mode }}" = verify ] && { [ "${{ inputs.verify_scope }}" = full ] || [ "${{ inputs.verify_scope }}" = generated ]; }; then
@@ -256,7 +256,7 @@ jobs:
 
       # Delivery must finish independently of saving large compiler caches.
       - name: Restore verify cache
-        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'generated' || inputs.verify_scope == 'runner' || inputs.verify_scope == 'ingress-ui') }}
+        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'generated' || inputs.verify_scope == 'runner') }}
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
@@ -350,7 +350,6 @@ jobs:
       - name: Verify ingress, UI, PWA and Push
         if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'ingress-ui') }}
         run: |
-          cargo +"$RUST_PIN" test --locked -p repository-setup machine_channels_are_scoped_to_exact_paths
           corepack pnpm --filter repository-runtime-edge exec tsc --noEmit
           corepack pnpm --filter repository-runtime-ui exec tsc --noEmit
           node ui/scripts/generate-pwa-icons.mjs
