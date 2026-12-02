@@ -347,15 +347,17 @@ jobs:
           test -x "$python312"
           "$python312" runner/tests/fixtures/native_mcp_inspector.py target/debug/repository-runner
 
-      - name: Verify ingress and UI
+      - name: Verify ingress, UI, PWA and Push
         if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'ingress-ui') }}
         run: |
+          cargo +"$RUST_PIN" test --locked -p repository-setup machine_channels_are_scoped_to_exact_paths
           corepack pnpm --filter repository-runtime-edge exec tsc --noEmit
           corepack pnpm --filter repository-runtime-ui exec tsc --noEmit
           node ui/scripts/generate-pwa-icons.mjs
           node --test ui/tests/activity-contract.test.ts ui/tests/workspace-handoff.test.ts ui/tests/guidance-preview.test.ts ui/tests/pwa-push.test.ts
           corepack pnpm --filter repository-runtime-edge exec esbuild \
             tests/shared-connector.test.ts \
+            tests/browser-entry.test.ts \
             tests/preview.test.ts \
             tests/history-live-boundary.test.ts \
             tests/server-entry.test.ts \
@@ -368,6 +370,7 @@ jobs:
             --alias:cloudflare:workers=./tests/cloudflare-workers.stub.ts
           node --test \
             edge/dist/transport-tests/shared-connector.test.js \
+            edge/dist/transport-tests/browser-entry.test.js \
             edge/dist/transport-tests/preview.test.js \
             edge/dist/transport-tests/history-live-boundary.test.js \
             edge/dist/transport-tests/server-entry.test.js \
@@ -379,7 +382,7 @@ jobs:
             edge/dist/transport-tests/mcp-protocol.test.js
 
       - name: Verify live Push ingress boundary
-        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'push-live') }}
+        if: ${{ inputs.mode == 'verify' && inputs.verify_scope == 'push-live' }}
         run: |
           python3 - <<'PY'
           import json

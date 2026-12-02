@@ -60,9 +60,9 @@ export function App(): JSX.Element {
     const wasOpen = drawerWasOpen;
     drawerWasOpen = open;
     queueMicrotask(() => {
-      if (open) {
+      if (open && !wasOpen) {
         document.querySelector<HTMLElement>('.rr-nav__item--active')?.focus();
-      } else if (wasOpen) {
+      } else if (!open && wasOpen) {
         document.querySelector<HTMLElement>('.rr-header__menu')?.focus();
       }
     });

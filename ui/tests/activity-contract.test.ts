@@ -22,6 +22,7 @@ test('repository observability exposes Console v4 and one current Handoff withou
 
   const consoleSource = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
   const navigationSource = readFileSync('ui/src/components/Navigation.tsx', 'utf8');
+  const appSource = readFileSync('ui/src/app/App.tsx', 'utf8');
   assert.doesNotMatch(consoleSource, /CONSOLE VISUAL ORACLE v4 · STRICT REPOSITORY SCOPE/);
   assert.match(consoleSource, /aria-label="Repository Conversation turns"/);
   assert.doesNotMatch(consoleSource, /class="turnhead" role="button"/);
@@ -64,6 +65,8 @@ test('repository observability exposes Console v4 and one current Handoff withou
   assert.match(navigationSource, /aria-label="Settings"/);
   assert.match(navigationSource, /navigate\('console', repository/);
   assert.doesNotMatch(navigationSource, /navigate\('activity', repository/);
+  assert.match(appSource, /if \(open && !wasOpen\) \{/);
+  assert.match(appSource, /else if \(!open && wasOpen\) \{/);
 
   const handoff = readFileSync('ui/src/features/activity/HandoffPanel.tsx', 'utf8');
   assert.match(handoff, /Current repository state/);

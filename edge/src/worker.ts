@@ -31,15 +31,11 @@ export default {
   async fetch(request: Request, env: Environment, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
-    const accept = request.headers.get('Accept') ?? '';
-    const browserNavigation = request.headers.get('Sec-Fetch-Mode') === 'navigate' ||
-      (accept.includes('text/html') && !accept.includes('text/event-stream'));
-
     if (url.pathname === '/') {
       const identity = await verifyAccess(request, env);
       if (!identity) return forbidden();
 
-      if (request.method === 'GET' && browserNavigation) {
+      if (request.method === 'GET') {
         return env.ASSETS.fetch(new Request(new URL('/', request.url), request));
       }
 
