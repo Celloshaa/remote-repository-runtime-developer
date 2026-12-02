@@ -247,7 +247,7 @@ jobs:
           PY
 
       - name: Install pinned Rust
-        if: ${{ inputs.mode == 'build' || (inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'generated' || inputs.verify_scope == 'runner')) }}
+        if: ${{ inputs.mode == 'build' || (inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'generated' || inputs.verify_scope == 'runner' || inputs.verify_scope == 'ingress-ui')) }}
         run: |
           rustup toolchain install "$RUST_PIN" --profile minimal
           if [ "${{ inputs.mode }}" = verify ] && { [ "${{ inputs.verify_scope }}" = full ] || [ "${{ inputs.verify_scope }}" = generated ]; }; then
@@ -256,7 +256,7 @@ jobs:
 
       # Delivery must finish independently of saving large compiler caches.
       - name: Restore verify cache
-        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'generated' || inputs.verify_scope == 'runner') }}
+        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'generated' || inputs.verify_scope == 'runner' || inputs.verify_scope == 'ingress-ui') }}
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
