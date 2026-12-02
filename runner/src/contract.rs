@@ -231,7 +231,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "6ae2fa6ddbddb4d5286a358845444a85de1d5899ee4d13f13f280171cb0dd953",
+        "contract_sha256": "d366e3a643e8180b887b983ee8d74733ad783cdd5b77989661640aebeeb3f42f",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.7"
       }
