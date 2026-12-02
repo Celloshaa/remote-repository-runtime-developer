@@ -79,7 +79,7 @@ def run():
 
         def inspect(method, tool=None, arguments=None, expect_error=False):
             args = ["npx", "--yes", "@modelcontextprotocol/inspector@2.17.0", "--cli", base + "/r/fixture",
-                    "--transport", "http", "--method", method]
+                    "--transport", "http", "--protocol-era", "modern", "--method", method]
             if tool:
                 args.extend(["--tool-name", tool, "--tool-args-json", json.dumps(arguments)])
             out = subprocess.run(args, text=True, capture_output=True, timeout=90)
@@ -88,7 +88,10 @@ def run():
             try:
                 result = json.loads(out.stdout)
             except ValueError as exc:
-                raise RuntimeError(f"Inspector {method}/{tool} returned no JSON (exit {out.returncode})") from exc
+                diagnostic = out.stderr.strip()[-1000:]
+                raise RuntimeError(
+                    f"Inspector {method}/{tool} returned no JSON (exit {out.returncode}): {diagnostic}"
+                ) from exc
             if expect_error:
                 assert result.get("isError"), f"Expected tool failure from {tool}"
             else:
