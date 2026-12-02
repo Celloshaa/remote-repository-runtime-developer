@@ -282,6 +282,8 @@ select {
 .rr-nav__work small { margin-inline-start: auto; color: var(--rr-text-dim); font-size: 10px; }
 .rr-nav__empty { margin: 6px 10px; color: var(--rr-text-dim); font-size: 12px; }
 .rr-nav__primary { padding-top: 12px; border-top: 1px solid var(--rr-border); }
+.rr-nav__machine-tools { padding-top: 8px; border-top: 0; }
+.rr-nav__section-label { padding: 2px 10px 4px; color: var(--rr-text-faint); font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
 .rr-nav__spacer {
   flex: 1;
 }
@@ -510,6 +512,10 @@ select {
 .rr-page {
   width: 100%;
   min-width: 0;
+}
+
+.rr-pwa-tools {
+  display: none;
 }
 
 .rr-page-header {
@@ -2318,6 +2324,15 @@ select {
 }
 
 @media (max-width: 760px) {
+  .rr-pwa-tools{display:block;margin:0 0 14px}
+  .rr-pwa-tools .push-notification-control{display:grid;gap:9px;padding:12px;border:1px solid var(--rr-border);border-radius:10px;background:var(--rr-surface-raised)}
+  .rr-pwa-tools .pwa-control-copy{display:grid;gap:3px}
+  .rr-pwa-tools .pwa-control-copy strong{font-size:13px}
+  .rr-pwa-tools .pwa-control-copy small,.rr-pwa-tools .pwa-control-status{color:var(--rr-text-dim);font-size:11px;line-height:1.45}
+  .rr-pwa-tools .pwa-control-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .rr-pwa-tools .pwa-control-actions button{min-height:44px;border:1px solid var(--rr-border-strong);border-radius:8px;background:var(--rr-surface);color:var(--rr-text);padding:0 10px;font-weight:650}
+  .rr-pwa-tools .pwa-control-actions button[aria-pressed=true]{border-color:color-mix(in srgb,var(--rr-ok) 55%,var(--rr-border));color:var(--rr-ok)}
+  .rr-pwa-tools .pwa-control-actions button:disabled{opacity:.48}
   .rr-setup__header {
     flex-direction: column;
   }
@@ -2563,7 +2578,10 @@ select {
 .rr-provider { flex-wrap: wrap; }
 .rr-provider__details { flex-basis: 100%; margin-top: 10px; font-size: 12px; color: var(--rr-text-dim); }
 .rr-provider__details .rr-machine { overflow-wrap: anywhere; }
-@media (min-width: 901px) { .rr-operational-status { z-index: 31; } }
+@media (min-width: 901px) {
+  .rr-operational-status { z-index: 31; }
+  .rr-nav__workspaces { max-height: 46vh; overflow: auto; overscroll-behavior: contain; padding-inline-end: 2px; }
+}
 
 /* Async task feedback remains visible in compact layouts. */
 .rr-loading { display: flex; align-items: center; gap: 8px; }

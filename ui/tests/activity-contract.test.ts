@@ -21,6 +21,7 @@ test('repository observability exposes Console v4 and one current Handoff withou
   assert.doesNotMatch(manage, /<ReportsPanel/);
 
   const consoleSource = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
+  const navigationSource = readFileSync('ui/src/components/Navigation.tsx', 'utf8');
   assert.doesNotMatch(consoleSource, /CONSOLE VISUAL ORACLE v4 · STRICT REPOSITORY SCOPE/);
   assert.match(consoleSource, /aria-label="Repository Conversation turns"/);
   assert.doesNotMatch(consoleSource, /class="turnhead" role="button"/);
@@ -43,6 +44,20 @@ test('repository observability exposes Console v4 and one current Handoff withou
   assert.match(consoleSource, /Close turn/);
   assert.match(consoleSource, /closeActiveRepositoryTurn/);
   assert.match(consoleSource, /event\.stopPropagation\(\)/);
+  const turnDate = consoleSource.indexOf('class="turn-date"');
+  const promptExcerpt = consoleSource.indexOf('class="excerpt"');
+  const identityActions = consoleSource.indexOf('class="identityline"');
+  assert(turnDate >= 0 && promptExcerpt > turnDate, 'Turn date must appear above the prompt summary');
+  assert(identityActions > promptExcerpt, 'technical C/T copy actions must stay below the prompt summary');
+  assert.match(consoleSource, /class="console-history-actions"/);
+  assert.match(consoleSource, /hasActiveTurn\(\) \|\| state\.historyLoading/);
+  const consoleHeader = consoleSource.slice(consoleSource.indexOf('class="bar"'), consoleSource.indexOf('console-history-error'));
+  assert.doesNotMatch(consoleHeader, /Clear turns/);
+  assert.match(navigationSource, /aria-label="Developer"/);
+  assert.match(navigationSource, /aria-label="Machine"/);
+  assert.match(navigationSource, /aria-label="Settings"/);
+  assert.match(navigationSource, /navigate\('console', repository/);
+  assert.doesNotMatch(navigationSource, /navigate\('activity', repository/);
 
   const handoff = readFileSync('ui/src/features/activity/HandoffPanel.tsx', 'utf8');
   assert.match(handoff, /Current repository state/);

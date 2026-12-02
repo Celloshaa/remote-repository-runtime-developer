@@ -15,6 +15,7 @@ import { DesktopHostPanel } from '../features/machine/DesktopHostPanel';
 import { RunnerPanel } from '../features/machine/RunnerPanel';
 import { ExecutionsPanel } from '../features/executions/ExecutionsPanel';
 import { ConsolePanel } from '../features/activity/ConsolePanel';
+import { PushNotificationControl } from '../features/activity/PushNotificationControl';
 import { RepositoryObservation } from '../features/activity/RepositoryObservation';
 import { PreviewPanel } from '../features/activity/PreviewPanel';
 import { HandoffPanel } from '../features/activity/HandoffPanel';
@@ -599,9 +600,13 @@ export function ManagePage(props: { store: AppStore }): JSX.Element {
       </Match>
 
       <Match when={surface() === 'product'}>
-        <Switch>
+        <>
+          <div class="rr-pwa-tools" aria-label="Developer app and notifications">
+            <PushNotificationControl runner={state.selectedRunner} />
+          </div>
+          <Switch>
 
-          <Match when={state.view === 'repositories'}><RepositoriesView store={props.store} /></Match>
+            <Match when={state.view === 'repositories'}><RepositoriesView store={props.store} /></Match>
           <Match when={state.view === 'home'}><RepositoriesView store={props.store} /></Match>
           <Match when={state.view === 'capabilities'}>
             <div class="rr-page">
@@ -627,7 +632,8 @@ export function ManagePage(props: { store: AppStore }): JSX.Element {
           </Match>
           <Match when={state.view === 'help' || state.view === 'deployment'}><HelpView store={props.store} /></Match>
           <Match when={state.workspacePath}><RepositoryView store={props.store} /></Match>
-        </Switch>
+          </Switch>
+        </>
       </Match>
     </Switch>
   );
