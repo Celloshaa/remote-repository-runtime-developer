@@ -584,5 +584,3 @@ jobs:
             echo "artifact_digest=${{ steps.artifact.outputs.artifact_digest || steps.accepted_asset.outputs.artifact_digest }}"
             echo "release_tag=v$RELEASE_VERSION"
           } >> "$GITHUB_STEP_SUMMARY"
-
-Post-tool review: independently assess finding, decision, milestone, verification, blocker, continuation, Handoff changed/unchanged, Turn continue/close, Runner Memory none/handled (verified machine facts only). With the next invoke/finalize_turn/close_repository, carry review, changed handoff_delta, next_action and review_of="request:9232ad8f338278c2f7322b3ac70cb2b257f0aa7a67e6931a435aca8543f3975f" when non-null. No acknowledgement-only call.

@@ -51,5 +51,3 @@ test('mobile PWA uses explicit PushManager subscription and persistent service-w
   assert.match(worker, /openWindow/);
   assert.doesNotMatch(worker, /addEventListener\('fetch'|caches\./);
 });
-
-Post-tool review: independently assess finding, decision, milestone, verification, blocker, continuation, Handoff changed/unchanged, Turn continue/close, Runner Memory none/handled (verified machine facts only). With the next invoke/finalize_turn/close_repository, carry review, changed handoff_delta, next_action and review_of="request:4065807b371feffe33ac1c2b207383524c342bba885fc73991b3676c70882028" when non-null. No acknowledgement-only call.
