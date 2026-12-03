@@ -876,7 +876,7 @@ fn metadata(
     json!({
         "main_module": MAIN_MODULE,
         "compatibility_date": compatibility_date,
-        "compatibility_flags": ["request_signal_passthrough", "global_fetch_strictly_public"],
+        "compatibility_flags": ["request_signal_passthrough", "global_fetch_strictly_public", "fetch_redirect_error"],
         "bindings": bindings(
             account_id,
             cloudflare_token,
@@ -1257,6 +1257,7 @@ mod tests {
             json!(["secret_text", "secret_key"])
         );
         assert_eq!(metadata["observability"]["logs"]["persist"], true);
+        assert!(metadata["compatibility_flags"].as_array().unwrap().contains(&json!("fetch_redirect_error")));
         assert_eq!(
             metadata["observability"]["logs"]["redact_query_string"],
             true

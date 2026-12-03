@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 557a458ea1b658d995d22e3023b49739e6a074dbc8cf747237ae51aae9bdc560
+// sha256: f08b02fb2d5c213ca2f67542ae01c8fc2336f41fdfcf8329fd8759f3c2914977
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,8 +52,8 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "557a458ea1b658d995d22e3023b49739e6a074dbc8cf747237ae51aae9bdc560";
-pub const RELEASE_VERSION: &str = "2.5.8";
+    "f08b02fb2d5c213ca2f67542ae01c8fc2336f41fdfcf8329fd8759f3c2914977";
+pub const RELEASE_VERSION: &str = "2.5.9";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
@@ -223,7 +223,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "2.5.8"
+      "version": "2.5.9"
     }
   },
   "cacheScope": "private",
@@ -231,9 +231,9 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "557a458ea1b658d995d22e3023b49739e6a074dbc8cf747237ae51aae9bdc560",
+        "contract_sha256": "f08b02fb2d5c213ca2f67542ae01c8fc2336f41fdfcf8329fd8759f3c2914977",
         "mcp_revision": "2026-07-28",
-        "release_version": "2.5.8"
+        "release_version": "2.5.9"
       }
     },
     "tools": {}
@@ -14080,8 +14080,8 @@ pub enum VersionResponseMcpRevision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VersionResponseReleaseVersion {
     #[default]
-    #[serde(rename = "2.5.8")]
-    V258,
+    #[serde(rename = "2.5.9")]
+    V259,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

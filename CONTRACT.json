@@ -151,7 +151,7 @@
     "cloudflaredVersion": "2026.10.3 (managed Linux/Windows release pin; Go 1.27.3)",
     "pnpmVersion": "11.21.0",
     "serverName": "repository-runtime",
-    "serverVersion": "2.5.8",
+    "serverVersion": "2.5.9",
     "skillsCliVersion": "1.5.22"
   },
   "contract": "remote-repository-runtime",
@@ -8741,7 +8741,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "2.5.8"
+          "version": "2.5.9"
         }
       },
       "cacheScope": "private",
@@ -8815,7 +8815,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "2.5.8"
+          "version": "2.5.9"
         }
       },
       "cacheScope": "private",
@@ -8833,7 +8833,7 @@
       "publicMcp": 0
     }
   },
-  "version": "2.5.8",
+  "version": "2.5.9",
   "versionEndpoint": {
     "contentType": "application/json",
     "http": 200,
@@ -8850,7 +8850,7 @@
           "const": "2026-07-28"
         },
         "release_version": {
-          "const": "2.5.8"
+          "const": "2.5.9"
         }
       },
       "required": [

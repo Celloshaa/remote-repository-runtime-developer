@@ -18,6 +18,10 @@ test('mobile PWA uses explicit PushManager subscription and persistent service-w
   assert.match(index, /rel="manifest" href="\/manifest\.webmanifest"/);
   // The owner app is behind Access, including same-origin manifest requests.
   assert.match(index, /rel="manifest"[^>]*crossorigin="use-credentials"/);
+  // Node accepts redirect:error by default; the pinned Workers date does not.
+  for (const path of ['edge/wrangler.jsonc', 'setup/src/worker.rs', 'desktop/packaging/linux/deploy-online-surface.py']) {
+    assert.match(readFileSync(path, 'utf8'), /"fetch_redirect_error"/, path);
+  }
   assert.match(bootstrap, /serviceWorker\.register\('\/sw\.js'\)/);
   assert.equal(manifest.display, 'standalone');
   assert.equal(manifest.id, '/');

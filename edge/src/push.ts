@@ -178,8 +178,12 @@ async function fanout(env: PushEnvironment, slug: string, event: PushEvent): Pro
       const response = await fetch(subscription.endpoint, { ...payload, redirect: 'error' });
       if (response.status === 404 || response.status === 410) {
         await env.PUSH_SUBSCRIPTIONS.delete(key);
+      } else if (!response.ok) {
+        console.error('Developer Push service rejected delivery', response.status);
       }
-    } catch {
+    } catch (error) {
+      // Endpoint URLs, payloads and VAPID credentials must never enter logs.
+      console.error('Developer Push delivery failed', error instanceof Error ? error.name : 'UnknownError');
     }
   }
 }

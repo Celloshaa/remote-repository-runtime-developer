@@ -129,7 +129,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  DEVELOPMENT_BRANCH: codex/linux-server
+  DEVELOPMENT_BRANCH: main
   DEVELOPER_SOURCE_SHA: ${{ inputs.source_sha }}
   VERIFY_SCOPE: ${{ inputs.verify_scope }}
   RUNNER_TEST_FILTER: ${{ inputs.runner_test_filter }}
@@ -510,7 +510,7 @@ jobs:
           printf '%s' "$ACCEPTED_BUILD_RUN_ID" | grep -Eq '^[0-9]+$'
           printf '%s' "$ACCEPTED_ARTIFACT_DIGEST" | grep -Eq '^sha256:[0-9a-fA-F]{64}$'
           test "$(git rev-parse HEAD)" = "$DEVELOPER_SOURCE_SHA"
-          git fetch --no-tags origin             "+refs/heads/$DEVELOPMENT_BRANCH:refs/remotes/origin/$DEVELOPMENT_BRANCH"             "+refs/heads/main:refs/remotes/origin/main"
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
           git merge-base --is-ancestor "$DEVELOPER_SOURCE_SHA" "refs/remotes/origin/$DEVELOPMENT_BRANCH"
           git merge-base --is-ancestor refs/remotes/origin/main "$DEVELOPER_SOURCE_SHA"
           python3 - <<'PY'

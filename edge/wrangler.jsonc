@@ -5,7 +5,8 @@
   "compatibility_date": "2026-08-13",
   "compatibility_flags": [
     "request_signal_passthrough",
-    "global_fetch_strictly_public"
+    "global_fetch_strictly_public",
+    "fetch_redirect_error"
   ],
   "workers_dev": false,
   "preview_urls": false,

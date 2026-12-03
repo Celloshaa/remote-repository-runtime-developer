@@ -544,7 +544,7 @@ def stage(
     metadata = {
         "main_module": "worker.mjs",
         "compatibility_date": edge["compatibility_date"],
-        "compatibility_flags": ["request_signal_passthrough", "global_fetch_strictly_public"],
+        "compatibility_flags": ["request_signal_passthrough", "global_fetch_strictly_public", "fetch_redirect_error"],
         "bindings": bindings,
         "keep_bindings": KEEP_BINDINGS,
         "observability": {

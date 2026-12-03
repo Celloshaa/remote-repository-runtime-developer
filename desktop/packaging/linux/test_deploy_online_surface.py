@@ -281,6 +281,7 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(method, "POST")
         self.assertEqual(path, "/accounts/account/workers/scripts/developer/versions")
         metadata = json.loads(fields["metadata"])
+        self.assertIn("fetch_redirect_error", metadata["compatibility_flags"])
         self.assertEqual(metadata["annotations"]["workers/commit_sha"], "c" * 40)
         api.post_json.assert_not_called()
         self.assertEqual(result["candidate_version_id"], "candidate-version")
