@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 13f52bae84e7885fcfa44ed5f7d5c1bebf585e6ea9c96b83668e4e83c630c27a
+// sha256: 7779b55677b8f3525fe756bf61aeb7255d5ec5c39a5a1de3ceaa3539fc4a9c04
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "13f52bae84e7885fcfa44ed5f7d5c1bebf585e6ea9c96b83668e4e83c630c27a";
+export const CONTRACT_SHA256 = "7779b55677b8f3525fe756bf61aeb7255d5ec5c39a5a1de3ceaa3539fc4a9c04";
 export const RELEASE_VERSION = "2.5.10";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
@@ -148,7 +148,7 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "13f52bae84e7885fcfa44ed5f7d5c1bebf585e6ea9c96b83668e4e83c630c27a",
+        "contract_sha256": "7779b55677b8f3525fe756bf61aeb7255d5ec5c39a5a1de3ceaa3539fc4a9c04",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.10"
       }
@@ -949,8 +949,6 @@ export interface CloseRepositoryInput {
   "outcome"?: CloseRepositoryInputOutcome;
   "review"?: CloseRepositoryInputReview;
   "review_of"?: string;
-  "source_commit_body"?: string;
-  "source_commit_subject"?: string;
   "turn_id"?: string;
   "work_session"?: string;
 }
@@ -1009,8 +1007,6 @@ export interface FinalizeTurnInput {
   "outcome": FinalizeTurnInputOutcome;
   "review"?: FinalizeTurnInputReview;
   "review_of"?: string;
-  "source_commit_body"?: string;
-  "source_commit_subject"?: string;
   "turn_id": string;
   "work_session"?: string;
 }

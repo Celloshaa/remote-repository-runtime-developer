@@ -354,6 +354,9 @@ jobs:
           corepack pnpm --filter repository-runtime-ui exec tsc --noEmit
           node ui/scripts/generate-pwa-icons.mjs
           node --test ui/tests/activity-contract.test.ts ui/tests/workspace-handoff.test.ts ui/tests/guidance-preview.test.ts ui/tests/pwa-push.test.ts
+          corepack pnpm --filter repository-runtime-edge exec esbuild ../ui/tests/repository-policy.test.ts \
+            --bundle --platform=node --format=esm --outfile=dist/transport-tests/repository-policy.test.js
+          node --test edge/dist/transport-tests/repository-policy.test.js
           corepack pnpm --filter repository-runtime-edge exec esbuild \
             tests/shared-connector.test.ts \
             tests/browser-entry.test.ts \

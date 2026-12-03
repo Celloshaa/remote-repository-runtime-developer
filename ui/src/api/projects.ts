@@ -223,3 +223,18 @@ export function pushRegisteredRepository(
     'Repository push failed.',
   );
 }
+
+export interface RepositoryPolicy {
+  path: '.developer/PROJECT_POLICY.md';
+  exists: boolean;
+  content: string;
+  max_bytes: number;
+}
+
+export function readRepositoryPolicy(runner: string, project: string): Promise<RepositoryPolicy> {
+  return postRepositoryAction(runner, { action: 'repository_policy', project }, 'Repository Policy unavailable.');
+}
+
+export function saveRepositoryPolicy(runner: string, project: string, content: string): Promise<RepositoryPolicy> {
+  return postRepositoryAction(runner, { action: 'repository_policy', project, content }, 'Repository Policy save failed.');
+}

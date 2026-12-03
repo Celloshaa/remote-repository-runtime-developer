@@ -1042,10 +1042,6 @@ pub(crate) fn register_ready_repository(
         )));
     }
     ensure_unique_registration(&config, &input.project, repository)?;
-    let development_branch = current_branch(config_dir, repository)?;
-    config
-        .development_branches
-        .insert(input.project.clone(), development_branch);
     config.projects.insert(
         input.project,
         ProjectConfig {
@@ -1168,7 +1164,6 @@ pub fn manage(
                 return Err(ProjectFailure::ProjectInUse);
             }
             config.projects.remove(&input.project);
-            config.development_branches.remove(&input.project);
             config.save(config_dir)?;
             Ok(mutation())
         }
@@ -2640,7 +2635,6 @@ fn ensure_materialized_project(
                 return Err(ProjectFailure::ProjectInUse);
             }
             project.repository = repository.to_string_lossy().into_owned();
-            config.development_branches.remove(project_name);
         }
         None => {
             config.projects.insert(

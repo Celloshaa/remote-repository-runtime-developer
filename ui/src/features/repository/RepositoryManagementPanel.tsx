@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal } from 'solid-js';
+import { For, Show, createEffect, createMemo, createSignal, on } from 'solid-js';
 import type { JSX } from 'solid-js';
 import type { AppStore } from '../../app/store';
 import {
@@ -7,12 +7,16 @@ import {
   fetchRegisteredRepository,
   pushRegisteredRepository,
   repositoryStatus,
+  readRepositoryPolicy,
+  saveRepositoryPolicy,
+  type RepositoryPolicy,
   switchRepositoryBranch,
   type RepositoryStatusSummary,
 } from '../../api/projects';
 import { Panel } from '../../design/composites/Panel';
 import { Badge } from '../../design/primitives/Badge';
 import { Button } from '../../design/primitives/Button';
+import { TextArea } from '../../design/primitives/TextArea';
 
 function changeLabel(line: string): string {
   const code = line.slice(0, 2);
@@ -40,6 +44,51 @@ export function RepositoryManagementPanel(props: {
   let generation = 0;
 
   const runner = (): string | null => props.store.state.selectedRunner;
+
+  const [policy, setPolicy] = createSignal<RepositoryPolicy | null>(null);
+  const [policyDraft, setPolicyDraft] = createSignal('');
+  const [policyBusy, setPolicyBusy] = createSignal(false);
+  const [policyError, setPolicyError] = createSignal('');
+  const [policyNotice, setPolicyNotice] = createSignal('');
+  let policyGeneration = 0;
+  // Repository live revisions must never replace an owner's in-progress draft/focus.
+  createEffect(on([runner, () => props.project], ([selectedRunner, project]) => {
+    const current = ++policyGeneration;
+    setPolicy(null);
+    setPolicyDraft('');
+    setPolicyError('');
+    setPolicyNotice('');
+    if (!selectedRunner || !project) return;
+    setPolicyBusy(true);
+    void readRepositoryPolicy(selectedRunner, project).then(value => {
+      if (current !== policyGeneration) return;
+      setPolicy(value);
+      setPolicyDraft(value.content);
+    }).catch(cause => {
+      if (current === policyGeneration) setPolicyError(cause instanceof Error ? cause.message : 'Repository Policy unavailable.');
+    }).finally(() => { if (current === policyGeneration) setPolicyBusy(false); });
+  }));
+
+  const savePolicy = async (): Promise<void> => {
+    const selectedRunner = runner();
+    if (!selectedRunner || policyBusy() || !policy()) return;
+    const current = policyGeneration;
+    setPolicyBusy(true);
+    setPolicyError('');
+    setPolicyNotice('');
+    try {
+      const saved = await saveRepositoryPolicy(selectedRunner, props.project, policyDraft());
+      if (current !== policyGeneration) return;
+      setPolicy(saved);
+      setPolicyDraft(saved.content);
+      setPolicyNotice('Saved to the repository working tree. Not committed or pushed. Models receive it on their next repository open.');
+      props.store.repositoryChanged();
+    } catch (cause) {
+      if (current === policyGeneration) setPolicyError(cause instanceof Error ? cause.message : 'Repository Policy save failed.');
+    } finally {
+      if (current === policyGeneration) setPolicyBusy(false);
+    }
+  };
 
   const load = async (): Promise<void> => {
     const selectedRunner = runner();
@@ -134,6 +183,29 @@ export function RepositoryManagementPanel(props: {
       title="Repository management"
       hint="Git status, branches, safe GitHub synchronization, and portable backups for this repository. Status updates automatically."
     >
+      <section class="rr-settings-card rr-stack">
+        <div class="rr-settings-group__intro">
+          <h3>Repository Policy</h3>
+          <p>Advisory instructions for models opening this repository.</p>
+          <p class="rr-machine">.developer/PROJECT_POLICY.md</p>
+        </div>
+        <Show when={policy()}>
+          {current => <>
+            <p>{current().exists ? 'Repository policy is defined.' : 'No repository policy is defined.'}</p>
+            <TextArea label="Policy (Markdown)" value={policyDraft()} onValue={setPolicyDraft}
+              rows={10} disabled={policyBusy()} hint={`Up to ${current().max_bytes} UTF-8 bytes. This file is the only policy source.`} />
+            <div class="rr-item__actions">
+              <Button disabled={policyBusy() || new TextEncoder().encode(policyDraft()).length > current().max_bytes}
+                onClick={() => void savePolicy()}>
+                {policyBusy() ? 'Saving…' : current().exists ? 'Save' : 'Create Repository Policy'}
+              </Button>
+            </div>
+          </>}
+        </Show>
+        <Show when={!policy() && policyBusy()}><p>Loading repository policy…</p></Show>
+        <Show when={policyNotice()}>{message => <p role="status">{message()}</p>}</Show>
+        <Show when={policyError()}>{message => <p role="alert">{message()}</p>}</Show>
+      </section>
       <Show
         when={status()}
         fallback={<p class="rr-empty">{busy() ? 'Loading repository status…' : 'Repository status unavailable.'}</p>}

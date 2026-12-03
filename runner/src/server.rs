@@ -2712,6 +2712,23 @@ async fn owner_projects_route(runner: &Runner, request: Request<Incoming>) -> Re
             ),
         };
     }
+    if payload.get("action").and_then(Value::as_str) == Some("repository_policy") {
+        let result = (|| -> Result<Value> {
+            let project = payload.get("project").and_then(Value::as_str).context("project is required")?;
+            let repository = crate::core::projects::resolve_repository(&runner.config_dir, project)
+                .map_err(|_| anyhow::anyhow!("Registered repository unavailable"))?;
+            if let Some(content) = payload.get("content") {
+                let content = content.as_str().context("Repository Policy content must be text")?;
+                crate::repository_policy::write(&repository.canonical_repository, content)?;
+            }
+            crate::repository_policy::snapshot(&repository.canonical_repository)
+        })();
+        return match result {
+            Ok(value) => json_response(StatusCode::OK, &value),
+            Err(error) => json_response(StatusCode::BAD_REQUEST,
+                &json!({"error":format!("Repository Policy: {error:#}")})),
+        };
+    }
     let input: ManageProjectsInput = match serde_json::from_value(payload) {
         Ok(input) => input,
         Err(_) => {
@@ -4102,6 +4119,53 @@ mod tests {
         assert_eq!(history.guidance(&turn.turn_id).unwrap()[0].delivered_event_id.as_deref(),Some("exact-result"));
         assert_eq!(crate::native::result_guidance(&runner,Some(&correlation)).unwrap(), Some(guidance));
         drop(history);drop(runner);std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn repository_policy_owner_api_edits_only_the_registered_file() {
+        let root = std::env::temp_dir().join(format!("policy-owner-{}", uuid::Uuid::new_v4()));
+        let repository = root.join("repository");
+        std::fs::create_dir_all(&repository).unwrap();
+        let config = serde_json::to_vec(&json!({"projects":{"Fixture":{"repository":repository,"instructions":"configured"}}})).unwrap();
+        std::fs::write(root.join("runtime.json"), &config).unwrap();
+        let runner = protocol_test_runner_at(root.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/r/test/projects", listener.local_addr().unwrap());
+        let shutdown = CancellationToken::new();
+        let task = tokio::spawn(accept(listener, runner, shutdown.clone()));
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let missing: Value = client.post(&url).json(&json!({"action":"repository_policy","project":"Fixture"}))
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(missing["exists"], false);
+        assert_eq!(missing["path"], ".developer/PROJECT_POLICY.md");
+        assert!(!repository.join(".developer").exists());
+        for content in ["Owner first policy", "Owner edited policy"] {
+            let response = client.post(&url).json(&json!({"action":"repository_policy","project":"Fixture","content":content}))
+                .send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: Value = response.json().await.unwrap();
+            assert_eq!(body["content"], content);
+            assert_eq!(body["exists"], true);
+            assert_eq!(std::fs::read_to_string(repository.join(".developer/PROJECT_POLICY.md")).unwrap(), content);
+            assert_eq!(std::fs::read(root.join("runtime.json")).unwrap(), config);
+            // No Git initialization/publication, even for an otherwise empty directory.
+            assert!(!repository.join(".git").exists());
+        }
+        let rejected = client.post(&url).header("Origin", "https://foreign.test")
+            .json(&json!({"action":"repository_policy","project":"Fixture","content":"Untrusted"}))
+            .send().await.unwrap();
+        assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
+        let oversized = client.post(&url)
+            .json(&json!({"action":"repository_policy","project":"Fixture","content":"x".repeat(crate::repository_policy::MAX_BYTES + 1)}))
+            .send().await.unwrap();
+        assert_eq!(oversized.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(std::fs::read_to_string(repository.join(".developer/PROJECT_POLICY.md")).unwrap(), "Owner edited policy");
+        let unknown = client.post(&url).json(&json!({"action":"repository_policy","project":"Unknown","content":"Never created"}))
+            .send().await.unwrap();
+        assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
+        shutdown.cancel();
+        task.await.unwrap().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

@@ -37,8 +37,6 @@ pub struct RuntimeConfig {
     #[serde(default)]
     pub projects: BTreeMap<String, ProjectConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub development_branches: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ephemeral_workspaces: BTreeMap<String, EphemeralWorkspaceConfig>,
     #[serde(default)]
     pub task_policy: TaskPolicyConfig,
@@ -173,8 +171,12 @@ impl RuntimeConfig {
     pub fn load(config_dir: &Path) -> Result<Self> {
         let path = config_dir.join(FILE_NAME);
         let bytes = fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
-        let value: serde_json::Value = serde_json::from_slice(json_bytes(&bytes))
+        let mut value: serde_json::Value = serde_json::from_slice(json_bytes(&bytes))
             .with_context(|| format!("{} is invalid", path.display()))?;
+        // Retired automatic-publication configuration has no runtime semantics.
+        if let Some(object) = value.as_object_mut() {
+            object.remove("development_branches");
+        }
         let config: Self = serde_json::from_value(value)
             .with_context(|| format!("{} is invalid", path.display()))?;
         config.validate()?;
@@ -333,19 +335,6 @@ impl RuntimeConfig {
                     .with_context(|| format!("project {name:?} has an invalid execution target"))?;
             }
         }
-        for (project, branch) in &self.development_branches {
-            validate_name("project", project)?;
-            if !self.projects.contains_key(project) {
-                bail!("development branch references unknown project {project:?}");
-            }
-            let branch = branch.trim();
-            if branch.is_empty()
-                || branch.chars().any(char::is_whitespace)
-                || branch.chars().any(char::is_control)
-            {
-                bail!("project {project:?} has an invalid development branch");
-            }
-        }
         for (id, workspace) in &self.ephemeral_workspaces {
             crate::workspace::validate_id(id)
                 .with_context(|| format!("ephemeral workspace {id:?} has an invalid identity"))?;
@@ -474,6 +463,19 @@ pub(crate) fn validate_name(kind: &str, name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repository_policy_retired_publication_config_is_not_an_authority() {
+        let root = std::env::temp_dir().join(format!("retired-publication-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(FILE_NAME), br#"{"projects":{},"development_branches":{"old":"dev"}}"#).unwrap();
+        let config = RuntimeConfig::load(&root).unwrap();
+        let serialized = serde_json::to_value(&config).unwrap();
+        assert!(serialized.get("development_branches").is_none());
+        config.save(&root).unwrap();
+        assert!(!std::fs::read_to_string(root.join(FILE_NAME)).unwrap().contains("development_branches"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn runtime_config_accepts_utf8_bom() {

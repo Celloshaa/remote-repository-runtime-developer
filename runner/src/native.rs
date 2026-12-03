@@ -2461,6 +2461,12 @@ fn open_repository_output(
     user_prompt: &str,
     known_handoff_sha256: Option<&str>,
 ) -> Result<Outcome> {
+    let project_instructions = match crate::repository_policy::instructions(
+        &lease.canonical_repository, &lease.project_instructions,
+    ) {
+        Ok(instructions) => instructions,
+        Err(error) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &format!("Repository Policy: {error:#}"))),
+    };
     let tools = match lease.runtime.catalog_output() {
         Ok(tools) => tools,
         Err(failure) => return core_failure(failure),
@@ -2562,18 +2568,11 @@ fn open_repository_output(
         Ok(value) => value,
         Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
     };
-    let mut baseline = git.clone();
-    if git["dirty"].as_bool() == Some(true) {
-        match dirty_worktree_fingerprint(&runner.config_dir, &lease.canonical_repository) {
-            Ok(fingerprint) => baseline["worktree_fingerprint"] = json!(fingerprint),
-            Err(error) => eprintln!("could not capture inherited Git changes: {error:#}"),
-        }
-    }
-    history.record_turn_git_before(&session.id, &turn.turn_id, &baseline)?;
+    history.record_turn_git_before(&session.id, &turn.turn_id, &git)?;
     let instructions = format!(
         "{}\n\n{}\n\nLease capabilities: {}. Conversation: {}. Exact user_prompt is persisted; pass turn_id to invoke. Historical registered artifacts are directly available through the top-level query_history tool: use scope=repository, view=artifacts with cursor/artifact_limit; do not discover another artifact provider. Prefer each artifact's local_path/local_url on this Runner and use online_url only when remote access is actually required. Use query_history scope=repository for other paged headers or explicitly selected prompt/log/final_state evidence across chats. Continue each Turn's evidence with its Conversation/Turn IDs and cursor; read_log_item expands one row. Use the latest linked_event_id as review_of. If rejected for a stale anchor, retry the same action once using details.review_of. Persist Live Guidance replies in review.guidance_answers against the delivering event. Canonical routes: review.owner_input_requests for owner input, manage_artifacts register for owner outputs, get_preview(path) for static files and get_preview() for managed localhost apps, Developer Browser for Work Session tabs, GitHub MCP with Developer Vault for GitHub and GitHub Actions for hosted delivery, manage_execution for durable Runner-local jobs, Shrimp for task state, and Octofs for source files. Before answering, finalize_turn with truthful outcome/final_summary; close_repository releases the lease and classifies an unfinished Turn as interrupted. Neither operation deletes the Conversation.",
         crate::engineering::bootstrap_instructions(
-            &lease.project_instructions,
+            &project_instructions,
             &lease.runtime.skill_text("efficient-continuous-delivery")?,
         ),
         lease.runtime.execution_instruction(),
@@ -3976,698 +3975,6 @@ async fn execute(
     }
 }
 
-fn publication_git_command(
-    config_dir: &std::path::Path,
-    repository: &std::path::Path,
-) -> Result<std::process::Command> {
-    let mut command = crate::core::projects::product_git_command(config_dir, repository)
-        .map_err(|failure| anyhow::anyhow!("cannot prepare Developer Git command: {failure:?}"))?;
-    command
-        .env("GIT_AUTHOR_NAME", "Developer")
-        .env("GIT_AUTHOR_EMAIL", "developer@localhost.invalid")
-        .env("GIT_COMMITTER_NAME", "Developer")
-        .env("GIT_COMMITTER_EMAIL", "developer@localhost.invalid");
-    Ok(command)
-}
-
-fn git_output(
-    config_dir: &std::path::Path,
-    repository: &std::path::Path,
-    args: &[String],
-) -> Result<std::process::Output> {
-    publication_git_command(config_dir, repository)?
-        .args(args)
-        .output()
-        .with_context(|| format!("cannot run git {}", args.join(" ")))
-}
-
-fn git_text(
-    config_dir: &std::path::Path,
-    repository: &std::path::Path,
-    args: &[String],
-) -> Result<String> {
-    let output = git_output(config_dir, repository, args)?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        anyhow::bail!(
-            "git {} failed{}",
-            args.join(" "),
-            if stderr.is_empty() {
-                String::new()
-            } else {
-                format!(": {stderr}")
-            }
-        );
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
-fn record_publication_blocker(
-    history: &crate::repository_history::RepositoryHistory,
-    message: &str,
-) -> Result<()> {
-    let mut handoff = history.handoff()?.unwrap_or_else(|| {
-        json!({
-            "goal":"",
-            "current_state":"",
-            "completed":[],
-            "verification":[],
-            "changed_areas":[],
-            "relevant_artifacts":[],
-            "blockers":[],
-            "next_actions":[]
-        })
-    });
-    if let Some(object) = handoff.as_object_mut() {
-        let blockers = object
-            .entry("blockers")
-            .or_insert_with(|| json!([]))
-            .as_array_mut()
-            .context("repository Handoff blockers must be an array")?;
-        if !blockers.iter().any(|value| value.as_str() == Some(message)) {
-            blockers.push(json!(message));
-        }
-        let previous = object
-            .get("current_state")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim();
-        let state = if previous.is_empty() {
-            format!("Turn publication blocked; local work preserved. {message}")
-        } else {
-            format!("{previous} Turn publication blocked; local work preserved. {message}")
-        };
-        object.insert("current_state".into(), json!(state));
-    }
-    history
-        .replace_handoff(&handoff, crate::activity::now())
-        .map(|_| ())
-}
-
-fn dirty_worktree_fingerprint(config_dir: &std::path::Path, repository: &std::path::Path) -> Result<String> {
-    use std::io::Read;
-
-    let read = |args: &[&str]| -> Result<Vec<u8>> {
-        let arguments = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-        let output = git_output(config_dir, repository, &arguments)?;
-        anyhow::ensure!(output.status.success(), "git {} failed while capturing the worktree", args[0]);
-        Ok(output.stdout)
-    };
-    let status = read(&[
-        "--no-optional-locks", "status", "--porcelain=v2", "-z", "--untracked-files=all",
-        "--ignore-submodules=none", "--no-renames",
-    ])?;
-    let staged = read(&["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--"])?;
-    let unstaged = read(&["diff", "--binary", "--no-ext-diff", "--no-textconv", "--"])?;
-    let mut hash = Sha256::new();
-    for bytes in [&status, &staged, &unstaged] {
-        hash.update(Sha256::digest(bytes));
-    }
-    for entry in status.split(|byte| *byte == 0) {
-        if let Some(path) = entry.strip_prefix(b"? ") {
-            let path = repository.join(std::str::from_utf8(path)?);
-            let metadata = std::fs::symlink_metadata(&path)?;
-            if metadata.is_symlink() {
-                hash.update(b"symlink");
-                hash.update(Sha256::digest(std::fs::read_link(path)?.as_os_str().as_encoded_bytes()));
-            } else {
-                anyhow::ensure!(metadata.is_file(), "untracked Git entry is not a regular file");
-                let mut contents = Sha256::new();
-                let mut file = std::fs::File::open(path)?;
-                let mut buffer = [0; 8192];
-                loop {
-                    let count = file.read(&mut buffer)?;
-                    if count == 0 {
-                        break;
-                    }
-                    contents.update(&buffer[..count]);
-                }
-                hash.update(b"file");
-                hash.update(contents.finalize());
-            }
-        } else if entry.split(|byte| *byte == b' ').nth(2).is_some_and(|field| field.starts_with(b"S")) {
-            anyhow::bail!("dirty Git submodule cannot be fingerprinted safely");
-        }
-    }
-    Ok(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
-}
-
-fn source_publication_changed_paths(
-    runner: &Runner,
-    repository: &std::path::Path,
-) -> Result<std::collections::BTreeSet<String>> {
-    let mut paths = std::collections::BTreeSet::new();
-    for args in [
-        vec![
-            "diff".to_owned(),
-            "--name-only".to_owned(),
-            "-z".to_owned(),
-            "HEAD".to_owned(),
-            "--".to_owned(),
-        ],
-        vec![
-            "ls-files".to_owned(),
-            "--others".to_owned(),
-            "--exclude-standard".to_owned(),
-            "-z".to_owned(),
-        ],
-    ] {
-        let output = git_output(&runner.config_dir, repository, &args)?;
-        if !output.status.success() {
-            anyhow::bail!(
-                "git {} failed while inspecting Turn-owned source: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
-        for raw in output.stdout.split(|byte| *byte == 0).filter(|value| !value.is_empty()) {
-            let path = String::from_utf8_lossy(raw).replace('\\', "/");
-            if !path.trim().is_empty() {
-                paths.insert(path);
-            }
-        }
-    }
-    Ok(paths)
-}
-
-fn registered_turn_document_paths(
-    history: &crate::repository_history::RepositoryHistory,
-    turn_id: &str,
-) -> Result<std::collections::BTreeSet<String>> {
-    let mut paths = std::collections::BTreeSet::new();
-    for artifact in history.artifacts_for_turn(turn_id)? {
-        let Some(relative) = artifact
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.get("repository_relative_path"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        else {
-            continue;
-        };
-        let relative_path = std::path::Path::new(relative);
-        if relative_path.is_absolute()
-            || relative_path.components().any(|component| {
-                matches!(
-                    component,
-                    std::path::Component::ParentDir
-                        | std::path::Component::RootDir
-                        | std::path::Component::Prefix(_)
-                )
-            })
-        {
-            anyhow::bail!("Turn artifact repository path is unsafe: {relative}");
-        }
-        paths.insert(relative.replace('\\', "/"));
-    }
-    Ok(paths)
-}
-
-fn current_source_publication_branch(
-    runner: &Runner,
-    lease: &Arc<Lease>,
-) -> Result<(String, String)> {
-    let branch = git_text(
-        &runner.config_dir,
-        &lease.canonical_repository,
-        &["branch".to_owned(), "--show-current".to_owned()],
-    )?;
-    if branch.trim().is_empty() {
-        anyhow::bail!("source publication requires an attached development branch");
-    }
-    let upstream = git_text(
-        &runner.config_dir,
-        &lease.canonical_repository,
-        &[
-            "rev-parse".to_owned(),
-            "--symbolic-full-name".to_owned(),
-            "@{upstream}".to_owned(),
-        ],
-    )
-    .context("source publication requires a tracking branch")?;
-    let expected = format!("refs/remotes/origin/{branch}");
-    if upstream != expected {
-        anyhow::bail!(
-            "source publication requires the current branch to track its matching canonical origin branch"
-        );
-    }
-    Ok((branch, upstream))
-}
-
-fn canonical_source_publication_branch(runner: &Runner, lease: &Arc<Lease>) -> Result<String> {
-    let snapshot = crate::core::projects::resolve_repository(
-        &runner.config_dir,
-        &lease.canonical_repository.to_string_lossy(),
-    )
-    .map_err(|failure| {
-        anyhow::anyhow!("cannot resolve Project for source publication: {failure:?}")
-    })?;
-    let (current_branch, _) = current_source_publication_branch(runner, lease)?;
-    let config = crate::core::runtime_config::RuntimeConfig::load_or_default(&runner.config_dir)?;
-    if let Some(configured) = config.development_branches.get(&snapshot.project_name) {
-        if configured != &current_branch {
-            anyhow::bail!(
-                "source publication is on branch {current_branch:?}, but Project {:?} is configured for development branch {configured:?}",
-                snapshot.project_name
-            );
-        }
-        return Ok(configured.clone());
-    }
-
-    let _configuration = runner.project_transition.try_write().map_err(|_| {
-        anyhow::anyhow!("Developer configuration is busy; cannot persist the development branch")
-    })?;
-    let mut config =
-        crate::core::runtime_config::RuntimeConfig::load_or_default(&runner.config_dir)?;
-    if let Some(configured) = config.development_branches.get(&snapshot.project_name) {
-        if configured != &current_branch {
-            anyhow::bail!(
-                "source publication is on branch {current_branch:?}, but Project {:?} is configured for development branch {configured:?}",
-                snapshot.project_name
-            );
-        }
-        return Ok(configured.clone());
-    }
-    config
-        .development_branches
-        .insert(snapshot.project_name.clone(), current_branch.clone());
-    config.save(&runner.config_dir)?;
-    Ok(current_branch)
-}
-
-fn verify_source_publication_remote(
-    runner: &Runner,
-    repository: &std::path::Path,
-    branch: &str,
-    commit: &str,
-) -> Result<()> {
-    let fetch = git_output(
-        &runner.config_dir,
-        repository,
-        &[
-            "fetch".to_owned(),
-            "--prune".to_owned(),
-            "origin".to_owned(),
-            branch.to_owned(),
-        ],
-    )?;
-    if !fetch.status.success() {
-        anyhow::bail!(
-            "source publication remote verification fetch failed: {}",
-            String::from_utf8_lossy(&fetch.stderr).trim()
-        );
-    }
-    let remote_ref = format!("refs/remotes/origin/{branch}");
-    let contains = git_output(
-        &runner.config_dir,
-        repository,
-        &[
-            "merge-base".to_owned(),
-            "--is-ancestor".to_owned(),
-            commit.to_owned(),
-            remote_ref,
-        ],
-    )?;
-    if !contains.status.success() {
-        anyhow::bail!(
-            "canonical development branch does not contain source publication commit {commit}"
-        );
-    }
-    Ok(())
-}
-
-fn commit_has_source_publication_trailers(
-    runner: &Runner,
-    repository: &std::path::Path,
-    turn_id: &str,
-    conversation_id: &str,
-) -> Result<bool> {
-    let message = git_text(
-        &runner.config_dir,
-        repository,
-        &[
-            "log".to_owned(),
-            "-1".to_owned(),
-            "--format=%B".to_owned(),
-            "HEAD".to_owned(),
-        ],
-    )?;
-    let expected = [
-        format!("Developer-Turn-ID: {turn_id}"),
-        format!("Developer-Conversation-ID: {conversation_id}"),
-        "Developer-Publication: source".to_owned(),
-    ];
-    Ok(expected
-        .iter()
-        .all(|trailer| message.lines().any(|line| line.trim() == trailer)))
-}
-
-fn publish_turn_source(
-    runner: &Runner,
-    lease: &Arc<Lease>,
-    conversation_id: &str,
-    turn_id: &str,
-    input: &CloseRepositoryInput,
-) -> Result<Option<Value>> {
-    let history = repository_history(runner, lease)?;
-    let turn = history
-        .turn(conversation_id, turn_id)?
-        .context("Turn is unavailable for source publication")?;
-    let git_before = turn
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.get("git_before"))
-        .context("Turn is missing its opening Git baseline")?;
-    let before_head = git_before
-        .get("head")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| {
-            (7..=64).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-        })
-        .context("Turn opening Git baseline has no valid HEAD")?;
-    // The model-facing Git context stores an abbreviated hash. Resolve it to
-    // the exact commit before comparing it with the full current HEAD.
-    let before_head = git_text(
-        &runner.config_dir,
-        &lease.canonical_repository,
-        &["rev-parse".to_owned(), "--verify".to_owned(), format!("{before_head}^{{commit}}")],
-    )
-    .context("cannot resolve the Turn opening HEAD to an exact commit")?;
-
-    let head = git_text(
-        &runner.config_dir,
-        &lease.canonical_repository,
-        &["rev-parse".to_owned(), "HEAD".to_owned()],
-    )?;
-    if git_before["dirty"].as_bool() != Some(false) {
-        if head == before_head
-            && let Some(baseline) = git_before["worktree_fingerprint"].as_str()
-            && dirty_worktree_fingerprint(&runner.config_dir, &lease.canonical_repository)? == baseline
-        {
-            return Ok(Some(json!({"publication":"skipped", "reason":"unchanged_inherited_worktree"})));
-        }
-        return Ok(Some(json!({
-            "publication": "blocked",
-            "reason": "ambiguous_inherited_dirty_baseline"
-        })));
-    }
-    let branch = canonical_source_publication_branch(runner, lease)?;
-    let changed_paths =
-        source_publication_changed_paths(runner, &lease.canonical_repository)?;
-    let document_paths = registered_turn_document_paths(&history, turn_id)?;
-    let source_paths = changed_paths
-        .iter()
-        .filter(|path| !document_paths.contains(*path))
-        .cloned()
-        .collect::<Vec<_>>();
-
-    if head != before_head {
-        if !commit_has_source_publication_trailers(
-            runner,
-            &lease.canonical_repository,
-            turn_id,
-            conversation_id,
-        )? {
-            anyhow::bail!(
-                "repository HEAD changed during the Turn without matching backend source-publication metadata"
-            );
-        }
-        if !source_paths.is_empty() {
-            anyhow::bail!(
-                "Turn has additional unpublished source changes after its source-publication commit"
-            );
-        }
-        verify_source_publication_remote(
-            runner,
-            &lease.canonical_repository,
-            &branch,
-            &head,
-        )?;
-        return Ok(Some(json!({
-            "branch": branch,
-            "commit": head,
-            "publication": "source",
-            "remote_verified": true
-        })));
-    }
-
-    if source_paths.is_empty() {
-        return Ok(None);
-    }
-
-    let subject = input
-        .source_commit_subject
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .context("source-changing Turn requires model-authored source_commit_subject")?;
-    if subject.contains('\r') || subject.contains('\n') {
-        anyhow::bail!("source_commit_subject must be exactly one line");
-    }
-    let body = input
-        .source_commit_body
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .context("source-changing Turn requires model-authored source_commit_body")?;
-
-    let mut add_args = vec![
-        "add".to_owned(),
-        "--all".to_owned(),
-        "--".to_owned(),
-    ];
-    add_args.extend(source_paths.iter().cloned());
-    let add = git_output(
-        &runner.config_dir,
-        &lease.canonical_repository,
-        &add_args,
-    )?;
-    if !add.status.success() {
-        anyhow::bail!(
-            "source publication staging failed: {}",
-            String::from_utf8_lossy(&add.stderr).trim()
-        );
-    }
-    let staged = git_output(
-        &runner.config_dir,
-        &lease.canonical_repository,
-        &["diff".to_owned(), "--cached".to_owned(), "--quiet".to_owned()],
-    )?;
-    match staged.status.code() {
-        Some(1) => {}
-        Some(0) => anyhow::bail!(
-            "source publication expected Turn-owned changes but the staged source is empty"
-        ),
-        _ => anyhow::bail!("cannot inspect staged source publication candidate"),
-    }
-
-    let message = format!(
-        "{body}\n\nDeveloper-Turn-ID: {turn_id}\nDeveloper-Conversation-ID: {conversation_id}\nDeveloper-Publication: source"
-    );
-    let commit = git_output(
-        &runner.config_dir,
-        &lease.canonical_repository,
-        &[
-            "commit".to_owned(),
-            "-m".to_owned(),
-            subject.to_owned(),
-            "-m".to_owned(),
-            message,
-        ],
-    )?;
-    if !commit.status.success() {
-        anyhow::bail!(
-            "source publication commit failed; staged source is preserved: {}",
-            String::from_utf8_lossy(&commit.stderr).trim()
-        );
-    }
-    let commit = git_text(
-        &runner.config_dir,
-        &lease.canonical_repository,
-        &["rev-parse".to_owned(), "HEAD".to_owned()],
-    )?;
-    let remaining_paths =
-        source_publication_changed_paths(runner, &lease.canonical_repository)?;
-    let remaining_source = remaining_paths
-        .iter()
-        .filter(|path| !document_paths.contains(*path))
-        .collect::<Vec<_>>();
-    if !remaining_source.is_empty() {
-        anyhow::bail!(
-            "worktree source changed during source publication; local source commit {commit} is preserved but not pushed"
-        );
-    }
-
-    let refspec = format!("HEAD:{branch}");
-    let push = git_output(
-        &runner.config_dir,
-        &lease.canonical_repository,
-        &[
-            "push".to_owned(),
-            "origin".to_owned(),
-            refspec,
-        ],
-    )?;
-    if !push.status.success() {
-        anyhow::bail!(
-            "source publication push failed; local commit {commit} is preserved: {}",
-            String::from_utf8_lossy(&push.stderr).trim()
-        );
-    }
-    verify_source_publication_remote(
-        runner,
-        &lease.canonical_repository,
-        &branch,
-        &commit,
-    )?;
-    Ok(Some(json!({
-        "branch": branch,
-        "commit": commit,
-        "publication": "source",
-        "remote_verified": true
-    })))
-}
-
-fn publish_turn_documents(
-    runner: &Runner,
-    lease: &Arc<Lease>,
-    turn_id: &str,
-) -> Result<Option<String>> {
-    let history = repository_history(runner, lease)?;
-    let mut paths = std::collections::BTreeSet::new();
-    for artifact in history.artifacts_for_turn(turn_id)? {
-        let Some(relative) = artifact
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.get("repository_relative_path"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        else {
-            continue;
-        };
-        let relative_path = std::path::Path::new(relative);
-        if relative_path.is_absolute()
-            || relative_path.components().any(|component| {
-                matches!(
-                    component,
-                    std::path::Component::ParentDir
-                        | std::path::Component::RootDir
-                        | std::path::Component::Prefix(_)
-                )
-            })
-        {
-            anyhow::bail!("Turn artifact repository path is unsafe: {relative}");
-        }
-        let absolute = lease.canonical_repository.join(relative_path);
-        let canonical = std::fs::canonicalize(&absolute)
-            .with_context(|| format!("Turn artifact document is unavailable: {relative}"))?;
-        if !canonical.starts_with(&lease.canonical_repository) || !canonical.is_file() {
-            anyhow::bail!(
-                "Turn artifact document escapes the repository or is not a file: {relative}"
-            );
-        }
-        paths.insert(relative.replace('\\', "/"));
-    }
-    if paths.is_empty() {
-        return Ok(None);
-    }
-    let paths = paths.into_iter().collect::<Vec<_>>();
-    let mut add_args = vec!["add".to_owned(), "--".to_owned()];
-    add_args.extend(paths.iter().cloned());
-    let add = git_output(&runner.config_dir, &lease.canonical_repository, &add_args)?;
-    if !add.status.success() {
-        anyhow::bail!(
-            "git add of Turn-owned documents failed: {}",
-            String::from_utf8_lossy(&add.stderr).trim()
-        );
-    }
-
-    let mut diff_args = vec![
-        "diff".to_owned(),
-        "--cached".to_owned(),
-        "--quiet".to_owned(),
-        "--".to_owned(),
-    ];
-    diff_args.extend(paths.iter().cloned());
-    let diff = std::process::Command::new("git")
-        .args(&diff_args)
-        .current_dir(&lease.canonical_repository)
-        .status()
-        .context("cannot inspect staged Turn documents")?;
-    let has_changes = match diff.code() {
-        Some(0) => false,
-        Some(1) => true,
-        _ => anyhow::bail!("git diff --cached failed while checking Turn-owned documents"),
-    };
-    if has_changes {
-        let short_turn = turn_id.chars().take(12).collect::<String>();
-        let mut commit_args = vec![
-            "commit".to_owned(),
-            "--only".to_owned(),
-            "-m".to_owned(),
-            format!("docs: publish Turn artifacts {short_turn}"),
-            "--".to_owned(),
-        ];
-        commit_args.extend(paths.iter().cloned());
-        let commit = git_output(&runner.config_dir, &lease.canonical_repository, &commit_args)?;
-        if !commit.status.success() {
-            anyhow::bail!(
-                "local Turn document commit failed: {}",
-                String::from_utf8_lossy(&commit.stderr).trim()
-            );
-        }
-    }
-
-    let head = git_text(
-        &runner.config_dir,
-        &lease.canonical_repository,
-        &["rev-parse".to_owned(), "HEAD".to_owned()],
-    )?;
-    for relative in &paths {
-        git_text(
-            &runner.config_dir,
-            &lease.canonical_repository,
-            &[
-                "cat-file".to_owned(),
-                "-e".to_owned(),
-                format!("HEAD:{relative}"),
-            ],
-        )
-        .with_context(|| format!("Turn document is not present in committed HEAD: {relative}"))?;
-    }
-    git_text(
-        &runner.config_dir,
-        &lease.canonical_repository,
-        &[
-            "rev-parse".to_owned(),
-            "--abbrev-ref".to_owned(),
-            "--symbolic-full-name".to_owned(),
-            "@{u}".to_owned(),
-        ],
-    )
-    .context("tracking remote is unavailable for Turn document publication")?;
-
-    let push = git_output(&runner.config_dir, &lease.canonical_repository, &["push".to_owned()])?;
-    if !push.status.success() {
-        anyhow::bail!(
-            "Turn document push failed; local commit is preserved: {}",
-            String::from_utf8_lossy(&push.stderr).trim()
-        );
-    }
-    let contains = std::process::Command::new("git")
-        .args(["merge-base", "--is-ancestor", "HEAD", "@{u}"])
-        .current_dir(&lease.canonical_repository)
-        .status()
-        .context("cannot verify tracking remote contains Turn document commit")?;
-    if !contains.success() {
-        anyhow::bail!("tracking remote does not contain the Turn document commit {head}");
-    }
-    Ok(Some(head))
-}
-
 async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
     let input: CloseRepositoryInput = match input(call) {
         Ok(input) => input,
@@ -4842,47 +4149,6 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
         && repository_history(runner, &lease)?
             .turn(&session.id, &turn_id)?
             .is_some_and(|turn| turn.completed_at.is_some());
-    let source_publication = if lease.workspace.is_repository() && !release_only {
-        match publish_turn_source(runner, &lease, &session.id, &turn_id, &input) {
-            Ok(publication) => publication,
-            Err(error) => {
-                let message = format!("Turn source publication failed: {error:#}");
-                if let Ok(history) = repository_history(runner, &lease) {
-                    let _ = record_publication_blocker(&history, &message);
-                }
-                let local_commit = commit_has_source_publication_trailers(
-                    runner, &lease.canonical_repository, &turn_id, &session.id,
-                )
-                .unwrap_or(false)
-                .then(|| git_text(&runner.config_dir, &lease.canonical_repository,
-                    &["rev-parse".to_owned(), "HEAD".to_owned()]).ok())
-                .flatten();
-                Some(json!({"publication":"failed", "reason":message, "local_commit":local_commit}))
-            }
-        }
-    } else {
-        None
-    };
-
-    // Publication is fail-closed; semantic Turn termination is independent.
-    // Do not mutate documents after a blocked/failed source publication attempt.
-    let document_publication = if matches!(status.as_str(), "completed" | "completed_open")
-        && source_publication.as_ref().is_none_or(|value| value["publication"] == "source")
-    {
-        match publish_turn_documents(runner, &lease, &turn_id) {
-            Ok(commit) => commit.map(|commit| json!({"publication":"documents", "commit":commit})),
-            Err(error) => {
-                let message = format!("Turn document publication failed: {error:#}");
-                if let Ok(history) = repository_history(runner, &lease) {
-                    let _ = record_publication_blocker(&history, &message);
-                }
-                Some(json!({"publication":"failed", "reason":message}))
-            }
-        }
-    } else {
-        None
-    };
-
     match repository_history(runner, &lease).and_then(|history| {
         let turn = history
             .turn(&session.id, &turn_id)?
@@ -4890,9 +4156,7 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
         if !finalize_only && input.outcome.is_none() && turn.completed_at.is_some() {
             return Ok(None);
         }
-        let state = (input.final_summary.is_some()
-            || source_publication.is_some()
-            || document_publication.is_some()).then(|| {
+        let state = input.final_summary.as_ref().map(|summary| {
             let previous = turn
                 .metadata
                 .as_ref()
@@ -4908,12 +4172,10 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
                     .unwrap_or_else(|_| json!({"unavailable":true}))
                 });
             json!({
-                "outcome":status,"summary":input.final_summary,"next_action":input.next_action,
+                "outcome":status,"summary":summary,"next_action":input.next_action,
                 "verification":input.review.as_ref().map(|review| &review.verification),
                 "git_before":turn.metadata.as_ref().and_then(|metadata| metadata.get("git_before")),
                 "git_after":git_after,
-                "source_publication":source_publication,
-                "document_publication":document_publication,
             })
         });
         history.finalize_model_turn(
@@ -5266,20 +4528,20 @@ for line in sys.stdin:
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn publication_failure_does_not_prevent_turn_terminalization() {
+    async fn repository_policy_and_semantic_finalization_preserve_git_state() {
         use std::os::unix::fs::PermissionsExt;
 
-        // Exercise the real finalize/close boundary and real local Git remotes.
+        // Both operations must preserve arbitrary local Git state and never contact remotes.
         for operation in ["finalize_turn", CLOSE_REPOSITORY] {
-            for scenario in ["clean", "publish", "dirty_unchanged", "dirty_changed",
-                "dirty_cleaned", "push_failed", "ancestry_failed", "wrong_branch"] {
-                let root = std::env::temp_dir().join(format!("developer-publication-{}", Uuid::new_v4()));
+            for scenario in ["clean", "dirty_unchanged", "dirty_changed", "dirty_cleaned", "local_commit", "arbitrary_branch", "detached"] {
+                let root = std::env::temp_dir().join(format!("developer-semantic-turn-{}", Uuid::new_v4()));
                 let repository = root.join("repository");
-                let remote = root.join("origin.git");
+
                 std::fs::create_dir_all(&repository).unwrap();
                 let git = |args: &[&str]| {
-                    let output = publication_git_command(&root, &repository).unwrap()
-                        .args(args).output().unwrap();
+                    let output = std::process::Command::new("git")
+                        .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost"])
+                        .current_dir(&repository).args(args).output().unwrap();
                     assert!(output.status.success(), "{scenario}: {}", String::from_utf8_lossy(&output.stderr));
                     String::from_utf8_lossy(&output.stdout).trim().to_owned()
                 };
@@ -5288,9 +4550,12 @@ for line in sys.stdin:
                 git(&["add", "source.txt"]);
                 git(&["commit", "--quiet", "-m", "baseline"]);
                 let initial_head = git(&["rev-parse", "HEAD"]);
-                git(&["init", "--bare", "--quiet", remote.to_str().unwrap()]);
-                git(&["remote", "add", "origin", remote.to_str().unwrap()]);
-                git(&["push", "--quiet", "-u", "origin", "main"]);
+                let contact = root.join("remote-contact");
+                let transport = root.join("transport.sh");
+                std::fs::write(&transport, format!("#!/bin/sh\ntouch '{}'\nexit 1\n", contact.display())).unwrap();
+                std::fs::set_permissions(&transport, std::fs::Permissions::from_mode(0o755)).unwrap();
+                git(&["remote", "add", "origin", "ssh://example.invalid/repository"]);
+                git(&["config", "core.sshCommand", transport.to_str().unwrap()]);
                 if scenario.starts_with("dirty_") {
                     std::fs::write(repository.join("source.txt"), "inherited").unwrap();
                 }
@@ -5319,17 +4584,17 @@ for line in sys.stdin:
                     "servers":{"octofs":{"command":"/usr/bin/python3", "args":[provider],
                         "enabled":true, "lifecycle":"owner", "execution_binding":"host",
                         "tools":["view","text_editor","batch_edit","extract_lines"]}},
-                    "projects":{"Fixture":{"repository":repository}},
-                    "development_branches":{"Fixture":"main"}
+                    "projects":{"Fixture":{"repository":repository,"instructions":"Configured project context"}}
                 })).unwrap()).unwrap();
                 crate::execution_target::InstanceSettings::default().save(&root).unwrap();
                 let runner = Runner::load(root.clone()).unwrap();
                 let call = |name: &str, arguments: Value| ToolCall {
                     name:name.into(), arguments:arguments.as_object().unwrap().clone(),
                 };
+                let interaction = Uuid::new_v4().to_string();
                 let opened = outcome_value(dispatch_native(&runner, &call(OPEN_REPOSITORY, json!({
-                    "repository":"Fixture", "user_prompt":"Exercise publication terminalization",
-                    "interaction_id":Uuid::new_v4().to_string()
+                    "repository":"Fixture", "user_prompt":"Exercise repository policy and semantic finalization",
+                    "interaction_id":interaction
                 })), Some("fixture"), false, &CancellationToken::new()).await.unwrap());
                 assert_ne!(opened["isError"], true, "{scenario}: {opened}");
                 let opened = &opened["structuredContent"];
@@ -5338,79 +4603,83 @@ for line in sys.stdin:
                 let lease = runner.leases.get(token).unwrap();
                 let session = resolve_work_session(&lease, opened["work_session"].as_str()).ok().unwrap();
                 let history = repository_history(&runner, &lease).unwrap();
+                assert!(opened["instructions"].as_str().unwrap().contains("Configured project context"));
+                assert!(!opened["instructions"].as_str().unwrap().contains("Repository Policy ("));
+                let config_before = std::fs::read(root.join("runtime.json")).unwrap();
+                for policy in ["Owner policy first", "Owner policy updated"] {
+                    crate::repository_policy::write(&repository, policy).unwrap();
+                    let refreshed = outcome_value(dispatch_native(&runner, &call(OPEN_REPOSITORY, json!({
+                        "repository":"Fixture", "user_prompt":"Exercise repository policy and semantic finalization",
+                        "interaction_id":interaction
+                    })), Some("fixture"), false, &CancellationToken::new()).await.unwrap());
+                    assert_ne!(refreshed["isError"], true, "{refreshed}");
+                    let instructions = refreshed["structuredContent"]["instructions"].as_str().unwrap();
+                    assert!(instructions.contains(policy));
+                    assert!(instructions.contains("Configured project context"));
+                    assert!(instructions.contains("Repository Policy (.developer/PROJECT_POLICY.md"));
+                    if policy.ends_with("updated") { assert!(!instructions.contains("Owner policy first")); }
+                    assert_eq!(std::fs::read(root.join("runtime.json")).unwrap(), config_before);
+                    assert_eq!(git(&["rev-parse", "HEAD"]), initial_head);
+                }
+                std::fs::write(repository.join(crate::repository_policy::PATH), [0xff]).unwrap();
+                let invalid = outcome_value(dispatch_native(&runner, &call(OPEN_REPOSITORY, json!({
+                    "repository":"Fixture", "user_prompt":"Exercise repository policy and semantic finalization",
+                    "interaction_id":interaction
+                })), Some("fixture"), false, &CancellationToken::new()).await.unwrap());
+                assert_eq!(invalid["isError"], true);
+                assert!(invalid.to_string().contains("UTF-8"));
+                std::fs::remove_file(repository.join(crate::repository_policy::PATH)).unwrap();
                 match scenario {
-                    "dirty_changed" | "publish" | "push_failed" | "ancestry_failed" => {
-                        std::fs::write(repository.join("source.txt"), "Turn change").unwrap();
-                    }
+                    "dirty_changed" => { std::fs::write(repository.join("source.txt"), "Turn change").unwrap(); }
                     "dirty_cleaned" => { git(&["restore", "source.txt"]); }
-                    "wrong_branch" => { git(&["checkout", "-b", "other"]); }
+                    "local_commit" => { git(&["commit", "--allow-empty", "-m", "Local only"]); }
+                    "arbitrary_branch" => { git(&["checkout", "-b", "task/arbitrary"]); }
+                    "detached" => { git(&["checkout", "--detach"]); }
                     _ => {}
                 }
-                if matches!(scenario, "push_failed" | "ancestry_failed") {
-                    let (name, script) = if scenario == "push_failed" {
-                        ("pre-receive", "#!/bin/sh\nexit 1\n".to_owned())
-                    } else {
-                        // Push succeeds, but the canonical remote no longer contains our commit.
-                        ("post-receive", format!("#!/bin/sh\ngit update-ref refs/heads/main {initial_head}\n"))
-                    };
-                    let hook = remote.join("hooks").join(name);
-                    std::fs::write(&hook, script).unwrap();
-                    std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-                }
-                let preserved = dirty_worktree_fingerprint(&root, &repository).unwrap();
+                // Snapshot content, index, references (including stash), config and status.
+                // Detached HEAD intentionally has no symbolic reference.
+                let branch_before = git(&["rev-parse", "--abbrev-ref", "HEAD"]);
+                let head_before = git(&["rev-parse", "HEAD"]);
+                let status_before = git(&["status", "--porcelain=v1"]);
+                let refs_before = git(&["show-ref"]);
+                let config_before = git(&["config", "--local", "--list"]);
+                let source_before = std::fs::read(repository.join("source.txt")).unwrap();
+                let index_before = std::fs::read(repository.join(".git/index")).unwrap();
                 let mut args = json!({
                     "lease":token, "turn_id":turn_id, "work_session":session.id,
-                    "handoff_delta":{}, "next_action":"Inspect recorded publication evidence",
-                    "outcome":"completed_open", "final_summary":"Work finished; publication evidence retained",
-                    "source_commit_subject":"Fix fixture source", "source_commit_body":"Exercise safe automatic publication."
+                    "handoff_delta":{"current_state":"Semantic work complete"}, "next_action":"No remaining work",
+                    "outcome":"completed", "final_summary":"Semantic work complete; Git state preserved"
                 });
                 if let Some(event) = history.latest_log_item_id(turn_id).unwrap() {
                     args["review_of"] = json!(event);
                     args["review"] = json!({"finding":"", "decision":"", "milestone":"",
                         "verification":"Local Git fixture", "blocker":"", "continuation":"",
-                        "handoff_update":"unchanged", "turn_finalization":"close", "runner_memory":"none"});
+                        "handoff_update":"changed", "turn_finalization":"close", "runner_memory":"none"});
                 }
                 let result = outcome_value(dispatch_native(&runner, &call(operation, args),
                     Some("fixture"), false, &CancellationToken::new()).await.unwrap());
                 assert_eq!(result["structuredContent"]["closed"], true, "{operation}/{scenario}: {result}");
                 let turn = history.turn(&session.id, turn_id).unwrap().unwrap();
-                assert_eq!(turn.status, "completed_open", "{operation}/{scenario}");
+                assert_eq!(turn.status, "completed", "{operation}/{scenario}");
                 assert!(turn.completed_at.is_some());
                 let metadata = turn.metadata.unwrap();
                 let state = &metadata["final_state"];
                 assert!(state["git_before"].is_object());
                 assert!(state["git_after"].is_object());
-                let publication = &state["source_publication"];
-                match scenario {
-                    "clean" => assert!(publication.is_null()),
-                    "publish" => {
-                        assert_eq!(publication["publication"], "source");
-                        assert_eq!(publication["remote_verified"], true);
-                        assert_ne!(git(&["rev-parse", "HEAD"]), initial_head);
-                    }
-                    "dirty_unchanged" => assert_eq!(publication["reason"], "unchanged_inherited_worktree"),
-                    "dirty_changed" | "dirty_cleaned" => {
-                        assert_eq!(publication["publication"], "blocked");
-                        assert_eq!(publication["reason"], "ambiguous_inherited_dirty_baseline");
-                    }
-                    "push_failed" | "ancestry_failed" | "wrong_branch" => {
-                        assert_eq!(publication["publication"], "failed");
-                        let reason = publication["reason"].as_str().unwrap();
-                        assert!(reason.contains(match scenario {
-                            "push_failed" => "source publication push failed",
-                            "ancestry_failed" => "does not contain source publication commit",
-                            _ => "source publication requires a tracking branch",
-                        }), "{reason}");
-                        if scenario != "wrong_branch" {
-                            assert_eq!(publication["local_commit"], git(&["rev-parse", "HEAD"]));
-                        }
-                    }
-                    _ => unreachable!(),
-                }
-                if !matches!(scenario, "publish" | "push_failed" | "ancestry_failed") {
-                    assert_eq!(git(&["rev-parse", "HEAD"]), initial_head);
-                    assert_eq!(dirty_worktree_fingerprint(&root, &repository).unwrap(), preserved);
-                }
+                assert_eq!(state["summary"], "Semantic work complete; Git state preserved");
+                assert_eq!(state["next_action"], "No remaining work");
+                assert_eq!(history.handoff().unwrap().unwrap()["current_state"], "Semantic work complete");
+                assert!(state.get("source_publication").is_none());
+                assert!(state.get("document_publication").is_none());
+                assert_eq!(git(&["rev-parse", "HEAD"]), head_before);
+                assert_eq!(git(&["rev-parse", "--abbrev-ref", "HEAD"]), branch_before);
+                assert_eq!(git(&["status", "--porcelain=v1"]), status_before);
+                assert_eq!(git(&["show-ref"]), refs_before);
+                assert_eq!(git(&["config", "--local", "--list"]), config_before);
+                assert_eq!(std::fs::read(repository.join("source.txt")).unwrap(), source_before);
+                assert_eq!(std::fs::read(repository.join(".git/index")).unwrap(), index_before);
+                assert!(!contact.exists(), "finalization contacted the remote");
                 assert_eq!(runner.leases.get(token).is_none(), operation == CLOSE_REPOSITORY);
                 if operation == "finalize_turn" {
                     let closed = outcome_value(dispatch_native(&runner, &call(CLOSE_REPOSITORY, json!({
@@ -5427,84 +4696,11 @@ for line in sys.stdin:
     }
 
     #[test]
-    fn live_guidance_dirty_turn_baseline_detects_content_and_index_changes() {
-        let root = std::env::temp_dir().join(format!("developer-dirty-baseline-{}", Uuid::new_v4()));
-        let repository = root.join("repository");
-        std::fs::create_dir_all(&repository).unwrap();
-        let git = |args: &[&str]| {
-            let output = publication_git_command(&root, &repository).unwrap().args(args).output().unwrap();
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        };
-        git(&["init", "--quiet"]);
-        std::fs::write(repository.join("tracked.txt"), "committed").unwrap();
-        git(&["add", "tracked.txt"]);
-        git(&["commit", "--quiet", "-m", "baseline"]);
-        std::fs::write(repository.join("tracked.txt"), "inherited").unwrap();
-        std::fs::write(repository.join("untracked.txt"), "inherited").unwrap();
-        let fingerprint = || dirty_worktree_fingerprint(&root, &repository).unwrap();
-        let opening = fingerprint();
-        assert_eq!(opening, fingerprint());
-        std::fs::write(repository.join("untracked.txt"), "different").unwrap();
-        assert_ne!(opening, fingerprint());
-        std::fs::write(repository.join("untracked.txt"), "inherited").unwrap();
-        std::fs::write(repository.join("tracked.txt"), "different").unwrap();
-        assert_ne!(opening, fingerprint());
-        std::fs::write(repository.join("tracked.txt"), "inherited").unwrap();
-        assert_eq!(opening, fingerprint());
-        git(&["add", "tracked.txt"]);
-        assert_ne!(opening, fingerprint());
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn generated_artifact_id_is_stable_and_path_scoped() {
         let first = generated_artifact_id("/tmp/report.txt");
         assert_eq!(first, generated_artifact_id("/tmp/report.txt"));
         assert_ne!(first, generated_artifact_id("/tmp/other.txt"));
         assert!(first.starts_with("artifact-"));
-    }
-
-    #[test]
-    fn publication_git_command_supplies_internal_identity_without_mutating_repo_config() {
-        let root = std::env::temp_dir().join(format!(
-            "developer-publication-git-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let repository = root.join("repository");
-        std::fs::create_dir_all(&repository).unwrap();
-        let git = crate::platform::git_program(None);
-        assert!(
-            std::process::Command::new(&git)
-                .args(["init", "--quiet"])
-                .current_dir(&repository)
-                .status()
-                .unwrap()
-                .success()
-        );
-        std::fs::write(repository.join("doc.txt"), "doc\n").unwrap();
-        assert!(
-            std::process::Command::new(&git)
-                .args(["add", "--", "doc.txt"])
-                .current_dir(&repository)
-                .status()
-                .unwrap()
-                .success()
-        );
-        let output = publication_git_command(&root, &repository)
-            .unwrap()
-            .args(["commit", "--quiet", "-m", "internal publication"])
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        for key in ["user.name", "user.email"] {
-            let configured = std::process::Command::new(&git)
-                .args(["config", "--local", "--get", key])
-                .current_dir(&repository)
-                .status()
-                .unwrap();
-            assert!(!configured.success(), "publication must not write {key}");
-        }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

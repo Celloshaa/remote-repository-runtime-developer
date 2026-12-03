@@ -59,6 +59,7 @@ mod vault;
 mod windows_console;
 #[cfg(windows)]
 mod windows_release;
+mod repository_policy;
 mod workspace;
 
 use std::io::Read as _;
