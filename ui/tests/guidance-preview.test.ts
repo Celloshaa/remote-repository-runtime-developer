@@ -19,13 +19,22 @@ test('Live Guidance uses the same Turn data and one existing live observation as
   assert.doesNotMatch(console,/if \(!turn \|\| turn\.status === 'active'\) return;\s*clearNewActivity\(turnId\);\s*setOpenTurns/);
   assert.match(guidance,/<Show when=\{props.active\}>\s*<form class="guidance-composer"/);
   assert.match(console,/Needs you \{guidanceNeedsOwnerInput\(\)\[turnId\]\}/);
-  assert.match(guidance,/message\.direction === 'owner_to_model'/);
+  assert.match(guidance,/const guidanceMessageIds = \(\) => thread\(\)\.map\(message => message\.guidance_id\)/);
+  assert.match(guidance,/<For each=\{guidanceMessageIds\(\)\}>/);
+  assert.doesNotMatch(guidance,/<For each=\{thread\(\)\}>/);
+  assert.match(guidance,/createMemo<GuidanceMessage>/);
+  assert.match(guidance,/message\(\)\.direction === 'owner_to_model'/);
   assert.match(guidance,/reply_to:message\.guidance_id/);
   assert.match(guidance,/aria-label="Reply to model request"/);
   assert.equal((guidance.match(/<p dir="auto">/g)||[]).length,4);
   assert.equal((guidance.match(/<textarea[^>]*dir="auto"/g)||[]).length,2);
   assert.match(observation,/observeRepositoryTurn/);
+  assert.match(observation,/onClosed: \(\) =>/);
+  assert.match(observation,/setRepositoryLiveConnection\('idle'\)/);
   assert.match(observation,/refreshRepositoryTurn/);
+  const historyApi=source('ui/src/api/history.ts');
+  assert.match(historyApi,/activity\.closed/);
+  assert.match(historyApi,/source\.close\(\);[\s\S]*callbacks\.onClosed\(\)/);
   assert.doesNotMatch(console,/observeRepositoryTurn/);
   for(const component of [guidance,source('ui/src/features/activity/PreviewPanel.tsx')]){
     assert.match(component,/liveRevision/);
@@ -37,14 +46,14 @@ test('Guidance composer defaults to Continue, supports multiline and keyboard se
   const component=source('ui/src/features/activity/GuidancePanel.tsx');
   assert.match(component,/\[close, setClose\] = createSignal\(false\)/);
   assert.match(component,/Respond and continue normally/);
-  assert.match(component,/Close this turn after responding/);
+  assert.match(component,/Ask the model to close this Turn after responding/);
   assert.match(component,/event\.key === 'Enter' && \(event\.ctrlKey \|\| event\.metaKey\)/);
   assert.match(component,/sending\(\) \|\| !text\(\)\.trim\(\)/);
   assert.match(component,/await repositoryGuidance[\s\S]*setText\(''\); setClose\(false\)/);
   const failure=component.slice(component.indexOf('    } catch (cause)'),component.indexOf('  async function clear'));
   assert.doesNotMatch(failure,/setText|setClose/);
   assert.match(component,/Waiting for model/);
-  assert.match(component,/message.answer_text !== null/);
+  assert.match(component,/message\(\)\.answer_text !== null/);
   assert.match(component,/props.store.state.liveRevision;[\s\S]*props.active;/);
 });
 
@@ -67,7 +76,15 @@ test('Preview uses existing lifecycle and artifact inventory with non-destructiv
   assert.match(store,/conversationId, turnId, view: 'details'/);
   assert.match(component,/Close preview/);
   assert.match(component,/Reopen preview/);
-  assert.doesNotMatch(component,/Close browser tab|Delete file/);
+  assert.match(component,/closeBrowserTab/);
+  assert.match(component,/Close tab/);
+  assert.doesNotMatch(component,/Delete file/);
+  const browser=source('ui/src/features/activity/BrowserPanel.tsx');
+  assert.match(browser,/readPreviews\(runner,undefined/);
+  assert.match(browser,/Developer-managed tabs across repositories/);
+  assert.match(browser,/grouped=new Map/);
+  assert.match(browser,/closeBrowserTab\(runner,tab\.id\)/);
+  assert.match(browser,/queueMicrotask/);
   const css=source('ui/src/features/activity/guidance-preview.css');
   assert.match(css,/grid-template-columns:minmax\(0,1fr\)/);
   assert.match(css,/overflow-wrap:\s*anywhere/);

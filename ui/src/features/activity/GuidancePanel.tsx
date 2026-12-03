@@ -23,6 +23,8 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
     return key ? JSON.parse(key) as [string, string, string, string] : null;
   };
   const needsOwnerInput = createMemo(() => thread().filter(message => message.direction === 'model_to_owner' && message.answer_text === null).length);
+  // Refreshes replace message snapshots; render by stable guidance_id so a focused reply textarea is not remounted.
+  const guidanceMessageIds = () => thread().map(message => message.guidance_id);
   createEffect(() => props.onNeedsOwnerInput?.(needsOwnerInput()));
   onCleanup(() => {
     generation++;
@@ -86,35 +88,41 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
     <h3>Live Guidance</h3>
     <div class="guidance-thread" role="log" aria-label="Guidance messages">
       <Show when={!thread().length && !props.active}><p class="guidance-empty">No messages for this Turn.</p></Show>
-      <For each={thread()}>{message => <Show
-        when={message.direction === 'owner_to_model'}
-        fallback={<>
-          <div class="guidance-message guidance-model guidance-request"><strong>Model</strong><p dir="auto">{message.owner_text}</p></div>
-          <Show when={message.answer_text !== null} fallback={<Show when={props.active} fallback={<small class="guidance-pending">Waiting for you</small>}>
-            <form class="guidance-reply" onSubmit={event => {event.preventDefault(); void reply(message);}}>
-              <textarea
-                aria-label="Reply to model request"
-                dir="auto"
-                placeholder="Reply to the model…"
-                rows={2}
-                value={replies()[message.guidance_id] ?? ''}
-                readOnly={replying() === message.guidance_id}
-                onInput={event => setReplies(values => ({...values, [message.guidance_id]: event.currentTarget.value}))}
-              />
-              <button class="output-action output-primary" type="submit" disabled={Boolean(replying()) || !(replies()[message.guidance_id] ?? '').trim()}>
-                {replying() === message.guidance_id ? 'Sending…' : 'Reply'}
-              </button>
-            </form>
-          </Show>}>
-            <div class="guidance-message guidance-owner"><strong>You</strong><p dir="auto">{message.answer_text}</p></div>
+      <For each={guidanceMessageIds()}>{(guidanceId, localIndex) => {
+        const message = createMemo<GuidanceMessage>(
+          previous => thread().find(item => item.guidance_id === guidanceId) ?? previous,
+          thread()[localIndex()]!,
+        );
+        return <Show
+          when={message().direction === 'owner_to_model'}
+          fallback={<>
+            <div class="guidance-message guidance-model guidance-request"><strong>Model</strong><p dir="auto">{message().owner_text}</p></div>
+            <Show when={message().answer_text !== null} fallback={<Show when={props.active} fallback={<small class="guidance-pending">Waiting for you</small>}>
+              <form class="guidance-reply" onSubmit={event => {event.preventDefault(); void reply(message());}}>
+                <textarea
+                  aria-label="Reply to model request"
+                  dir="auto"
+                  placeholder="Reply to the model…"
+                  rows={2}
+                  value={replies()[guidanceId] ?? ''}
+                  readOnly={replying() === guidanceId}
+                  onInput={event => setReplies(values => ({...values, [guidanceId]: event.currentTarget.value}))}
+                />
+                <button class="output-action output-primary" type="submit" disabled={Boolean(replying()) || !(replies()[guidanceId] ?? '').trim()}>
+                  {replying() === guidanceId ? 'Sending…' : 'Reply'}
+                </button>
+              </form>
+            </Show>}>
+              <div class="guidance-message guidance-owner"><strong>You</strong><p dir="auto">{message().answer_text}</p></div>
+            </Show>
+          </>}
+        >
+          <div class="guidance-message guidance-owner"><strong>You</strong><p dir="auto">{message().owner_text}</p><Show when={message().close_after_response}><small>Ask the model to close this Turn after responding</small></Show></div>
+          <Show when={message().answer_text !== null} fallback={<small class="guidance-pending">Waiting for model</small>}>
+            <div class="guidance-message guidance-model"><strong>Model</strong><p dir="auto">{message().answer_text}</p></div>
           </Show>
-        </>}
-      >
-        <div class="guidance-message guidance-owner"><strong>You</strong><p dir="auto">{message.owner_text}</p><Show when={message.close_after_response}><small>Close this turn after responding</small></Show></div>
-        <Show when={message.answer_text !== null} fallback={<small class="guidance-pending">Waiting for model</small>}>
-          <div class="guidance-message guidance-model"><strong>Model</strong><p dir="auto">{message.answer_text}</p></div>
-        </Show>
-      </Show>}</For>
+        </Show>;
+      }}</For>
     </div>
     <Show when={error()}>{message => <p role="alert">{message()}</p>}</Show>
     <Show when={props.active}>
@@ -124,7 +132,7 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
         }} />
         <fieldset disabled={sending()}><legend>After responding</legend>
           <label><input type="radio" name={`disposition-${props.turn.turn_id}`} checked={!close()} onChange={() => setClose(false)} /> Respond and continue normally</label>
-          <label><input type="radio" name={`disposition-${props.turn.turn_id}`} checked={close()} onChange={() => setClose(true)} /> Close this turn after responding</label>
+          <label><input type="radio" name={`disposition-${props.turn.turn_id}`} checked={close()} onChange={() => setClose(true)} /> Ask the model to close this Turn after responding</label>
         </fieldset>
         <button class="output-action output-primary" type="submit" disabled={sending() || !text().trim()}>{sending() ? 'Sending…' : 'Send'}</button>
       </form>
