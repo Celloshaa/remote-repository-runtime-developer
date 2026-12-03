@@ -316,7 +316,6 @@ export function ConsolePanel(props: Props) {
 
   async function closeTurn(turnId: string): Promise<void> {
     if (closingTurnId() || deletingTurnId() || clearingTurns()) return;
-    if (!window.confirm('Close this active Turn? It will be finalized as interrupted only if it is still active after a final refresh. The repository work session will remain available, and its prompt, logs, artifacts, and Conversation history will be preserved.')) return;
     setClosingTurnId(turnId);
     try {
       await props.store.closeActiveRepositoryTurn(turnId);
@@ -358,8 +357,8 @@ export function ConsolePanel(props: Props) {
 
   async function clearTurns(): Promise<void> {
     const opened = repository();
-    if (!opened || hasActiveTurn() || clearingTurns() || deletingTurnId()) return;
-    const message = 'Delete every stored Turn for this repository? Logs and Guidance will be removed. Retained outputs remain in Preview.';
+    if (!opened || clearingTurns() || deletingTurnId()) return;
+    const message = 'Clear stored Turn history for this repository? Any live Turn will be preserved. Logs and Guidance for deleted Turns will be removed. Retained outputs remain in Preview.';
     if (!window.confirm(message)) return;
     setClearingTurns(true);
     try {
@@ -367,7 +366,8 @@ export function ConsolePanel(props: Props) {
       setPage(0);
       setExpandedItems({});
       setNewActivity({});
-      setOpenTurns(opened.turn_id ? { [opened.turn_id]: true } : {});
+      const current = repository()?.history.turns.find(turn => turn.status === 'active');
+      setOpenTurns(current ? { [current.turn_id]: true } : {});
     } finally {
       setClearingTurns(false);
     }
@@ -395,6 +395,24 @@ export function ConsolePanel(props: Props) {
               </div>
               <div class="console-actions">
                 {pager()}
+                <details class="console-history-actions">
+                  <summary>History actions</summary>
+                  <div class="console-history-actions__body">
+                    <div>
+                      <strong>Clear Turn history</strong>
+                      <small>Deletes stored Turns, logs and Guidance. Any live Turn is preserved. Retained outputs stay in Preview.</small>
+                    </div>
+                    <button
+                      class="danger-action"
+                      type="button"
+                      disabled={state.historyLoading || clearingTurns() || totalTurns() === 0}
+                      title="Delete stored Turn history. Any live Turn is preserved."
+                      onClick={() => void clearTurns()}
+                    >
+                      {clearingTurns() ? 'Clearing…' : 'Clear history…'}
+                    </button>
+                  </div>
+                </details>
               </div>
             </div>
 
@@ -413,6 +431,7 @@ export function ConsolePanel(props: Props) {
                   const position = () => page() * 10 + localIndex() + 1;
                   const elapsed = () => elapsedLabel(turn().started_at, clock());
                   const liveLabel = () => {
+                    if (liveConnection() === 'idle') return 'NOT LIVE';
                     if (liveConnection() === 'connecting') return 'CONNECTING';
                     if (liveConnection() === 'reconnecting') return 'RECONNECTING';
                     return 'LIVE';
@@ -654,25 +673,7 @@ export function ConsolePanel(props: Props) {
             </section>
 
             <div class="bottom">{pager()}</div>
-            <details class="console-history-actions">
-              <summary>History actions</summary>
-              <div class="console-history-actions__body">
-                <div>
-                  <strong>Clear Turn history</strong>
-                  <small>Deletes stored Turns, logs and Guidance. Retained outputs stay in Preview.</small>
-                </div>
-                <button
-                  class="danger-action"
-                  type="button"
-                  disabled={hasActiveTurn() || state.historyLoading || clearingTurns() || totalTurns() === 0}
-                  title={hasActiveTurn() ? 'Finish or close the active Turn before clearing history.' : 'Delete stored Turn history.'}
-                  onClick={() => void clearTurns()}
-                >
-                  {clearingTurns() ? 'Clearing…' : 'Clear turns'}
-                </button>
-              </div>
-              <Show when={hasActiveTurn()}><small>History clearing is unavailable while a Turn is active.</small></Show>
-            </details>
+
           </>
         )}
       </Show>

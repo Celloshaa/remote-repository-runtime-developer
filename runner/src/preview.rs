@@ -639,7 +639,7 @@ pub(crate) async fn list(
             "local_url":format!("http://localhost:{}/",listener.port),"state":state,
             "job":format!("job:{}",listener.job),"title":format!("Local app :{}",listener.port)}));
     }
-    previews.extend(browser_previews(config, &public).await?);
+    previews.extend(browser_previews(config, &public, repository).await?);
     let mut result = json!({"kind":"app_previews","previews":previews});
     if result["previews"].as_array().is_some_and(|a| a.len() == 1 && a[0]["state"] == "open") {
         result["primary_url"] = result["previews"][0]["public_url"].clone();
@@ -663,6 +663,25 @@ pub(crate) async fn set_open(
     let result = set_preview_open(id, open)?;
     persist_browser_previews(config)?;
     Ok(result)
+}
+
+pub(crate) async fn close_browser_tab(
+    config: &Path,
+    id: &str,
+    cancellation: &CancellationToken,
+) -> Result<Value> {
+    if !valid_id(id) { bail!("Invalid preview identity"); }
+    let current = list(config, None, cancellation).await?;
+    let live = current["previews"].as_array().and_then(|previews| previews.iter()
+        .find(|preview| preview["id"] == id && preview["kind"] == "browser"));
+    if live.is_none() { bail!("Browser tab expired or unavailable"); }
+    let target = registry().lock().unwrap_or_else(|p| p.into_inner()).get(id)
+        .and_then(|registration| registration.listener.browser.clone())
+        .context("Browser tab expired or unavailable")?;
+    crate::linux_browser::close_owned_target(config, &target.target).await?;
+    registry().lock().unwrap_or_else(|p| p.into_inner()).remove(id);
+    persist_browser_previews(config)?;
+    Ok(json!({"id":id,"closed":true,"target_id":target.target}))
 }
 
 fn strip_private_headers(headers: &mut hyper::HeaderMap) {
@@ -949,9 +968,9 @@ struct StoredBrowserPreview {
     open: bool,
 }
 
-fn browser_listener(browser: BrowserTarget) -> Listener {
+fn browser_listener(browser: BrowserTarget, repository: PathBuf) -> Listener {
     let job = format!("browser:{}", browser.target);
-    Listener {browser:Some(browser),repository:PathBuf::new(),job,
+    Listener {browser:Some(browser),repository,job,
         pid:0,inode:String::new(),start:String::new(),host:Ipv4Addr::LOCALHOST.into(),port:0}
 }
 
@@ -969,7 +988,7 @@ fn load_browser_previews(config: &Path) -> Result<()> {
     for (id, record) in records {
         if valid_id(&id) {
             mappings.entry(id).or_insert_with(|| Registration {
-                listener: browser_listener(record.target), open: record.open,
+                listener: browser_listener(record.target, PathBuf::new()), open: record.open,
             });
         }
     }
@@ -1000,33 +1019,34 @@ fn persist_browser_previews(config: &Path) -> Result<()> {
     result
 }
 
-async fn browser_previews(config: &Path, public: &str) -> Result<Vec<Value>> {
+async fn browser_previews(config: &Path, public: &str, repository: Option<&Path>) -> Result<Vec<Value>> {
     let endpoint = match crate::linux_browser::existing_endpoint(config).await {
         Ok(endpoint) => endpoint,
-        Err(_) => {
-            return Ok(Vec::new());
-        }
+        Err(_) => return Ok(Vec::new()),
     };
-    let tabs: Vec<Value> = reqwest::Client::builder().no_proxy().build()?
-        .get(format!("{endpoint}/json/list")).send().await?.error_for_status()?.json().await?;
+    let pages = match crate::linux_browser::owned_pages(config).await {
+        Ok(pages) => pages,
+        Err(_) => return Ok(Vec::new()),
+    };
     load_browser_previews(config)?;
-    let targets: BTreeSet<String> = tabs.iter().filter(|tab| tab["type"] == "page")
-        .filter_map(|tab| tab["id"].as_str().map(str::to_owned)).collect();
+    let targets: BTreeSet<String> = pages.iter().map(|page| page.target.clone()).collect();
     registry().lock().unwrap_or_else(|p| p.into_inner()).retain(|_, registration| {
         registration.listener.browser.as_ref().is_none_or(|target| {
             target.endpoint == endpoint && targets.contains(&target.target)
         })
     });
     let mut output = Vec::new();
-    for tab in tabs.iter().filter(|tab| tab["type"] == "page" && tab["url"] != "chrome://newtab/") {
-        let Some(target) = tab["id"].as_str() else {continue};
-        let browser = BrowserTarget {endpoint:endpoint.clone(), target:target.into()};
-        let listener = browser_listener(browser);
+    for page in pages.into_iter().filter(|page| {
+        page.url != "chrome://newtab/" && repository.is_none_or(|root| page.owner.repository.as_path() == root)
+    }) {
+        let browser = BrowserTarget {endpoint:endpoint.clone(), target:page.target.clone()};
+        let listener = browser_listener(browser, page.owner.repository.clone());
         let id = assign_id(&listener);
         let state = preview_state(&id).context("Preview registration disappeared")?;
         output.push(json!({"id":id,"kind":"browser","public_url":format!("{}/",origin(public,&id)?),
-            "local_url":tab["url"],"state":state,"job":listener.job,
-            "title":tab["title"].as_str().unwrap_or("Developer Browser"),"target_id":target}));
+            "local_url":page.url,"state":state,"job":listener.job,"title":page.title,
+            "target_id":page.target,"repository":page.owner.repository.to_string_lossy(),
+            "project":page.owner.project,"work_session":page.owner.session}));
     }
     persist_browser_previews(config)?;
     Ok(output)
@@ -1037,6 +1057,8 @@ async fn browser_proxy(config: &Path, mut request: Request<Incoming>, id: &str, 
     use tokio_tungstenite::{connect_async, tungstenite::{Message, protocol::Role}};
     let endpoint = crate::linux_browser::existing_endpoint(config).await?;
     if endpoint != target.endpoint { bail!("Browser preview expired") }
+    let owned = crate::linux_browser::owned_pages(config).await?;
+    if !owned.iter().any(|page| page.target == target.target) { bail!("Browser preview is not Developer-owned") }
     let tabs: Vec<Value> = reqwest::Client::builder().no_proxy().build()?
         .get(format!("{endpoint}/json/list")).send().await?.error_for_status()?.json().await?;
     let tab = tabs.iter().find(|tab| tab["id"] == target.target && tab["type"] == "page")

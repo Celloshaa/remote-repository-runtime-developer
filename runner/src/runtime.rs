@@ -988,7 +988,7 @@ async fn create_browser_proxy_context(
         .to_owned();
 
     #[cfg(target_os = "linux")]
-    crate::linux_browser::claim(&target_id, &active_work_session_id()).await?;
+    crate::linux_browser::claim(&target_id, &active_work_session_id(), &self.repository, self.project.as_deref()).await?;
 
     let auth_cancel = if let (Some(username), Some(password)) = (policy.username, policy.password) {
         let attached = browser_cdp_call(

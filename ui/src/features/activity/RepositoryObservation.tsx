@@ -39,6 +39,7 @@ export function RepositoryObservation(props: {store: AppStore}) {
     const observer = untrack(() => observeRepositoryTurn(runner, project, conversation, turn, {
       onOpen: () => { if (!closed) props.store.setRepositoryLiveConnection('live'); void refresh(); },
       onChanged: () => void refresh(),
+      onClosed: () => { if (!closed) { props.store.setRepositoryLiveConnection('idle'); void refresh(); } },
       onReconnecting: () => { if (!closed) props.store.setRepositoryLiveConnection('reconnecting'); },
       onError: () => { if (!closed) props.store.setRepositoryLiveConnection('reconnecting'); },
     }));

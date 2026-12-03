@@ -18,6 +18,7 @@ import { ConsolePanel } from '../features/activity/ConsolePanel';
 import { PushNotificationControl } from '../features/activity/PushNotificationControl';
 import { RepositoryObservation } from '../features/activity/RepositoryObservation';
 import { PreviewPanel } from '../features/activity/PreviewPanel';
+import { BrowserPanel } from '../features/activity/BrowserPanel';
 import { HandoffPanel } from '../features/activity/HandoffPanel';
 import { PlanPanel } from '../features/plan/PlanPanel';
 import { RunnerMemoryPanel } from '../features/memory/RunnerMemoryPanel';
@@ -612,6 +613,12 @@ export function ManagePage(props: { store: AppStore }): JSX.Element {
             <div class="rr-page">
               <PageHeader title="Tools" description={<>Make a tool ready, then use it through your AI client.</>} />
               <CapabilitiesPanel store={props.store} />
+            </div>
+          </Match>
+          <Match when={state.view === 'browser'}>
+            <div class="rr-page">
+              <PageHeader title="Browser" description={<>Developer-managed browser tabs across repositories.</>} />
+              <BrowserPanel store={props.store} />
             </div>
           </Match>
           <Match when={state.view === 'memory'}>

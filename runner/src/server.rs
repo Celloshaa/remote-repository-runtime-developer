@@ -641,12 +641,13 @@ async fn route(
         if method != Method::POST {
             return not_allowed("POST");
         }
-        let open = match action {
-            "open" => true,
-            "close" => false,
+        let result = match action {
+            "open" => crate::preview::set_open(&runner.config_dir, id, true, cancellation).await,
+            "close" => crate::preview::set_open(&runner.config_dir, id, false, cancellation).await,
+            "close-tab" => crate::preview::close_browser_tab(&runner.config_dir, id, cancellation).await,
             _ => return not_found(),
         };
-        return match crate::preview::set_open(&runner.config_dir, id, open, cancellation).await {
+        return match result {
             Ok(value) => { notify_repository_outputs(&runner); json_response(StatusCode::OK, &value) },
             Err(error) => json_response(
                 StatusCode::NOT_FOUND,
@@ -2500,48 +2501,71 @@ fn owner_history_close_turn_route(
             .filter(|value| !value.trim().is_empty())
             .context("owner history turn_id is required")?;
 
-        let (lease, session) = resolve_owner_live_turn(runner, project, conversation_id, turn_id)?;
-        let transition = lease
-            .execution
-            .begin_repository_transition()
-            .map_err(|conflict| {
-                anyhow::anyhow!("owner history close_turn execution conflict: {conflict:?}")
-            })?;
-        if transition.foreground_count() > 0 {
-            anyhow::bail!("owner history close_turn rejected: foreground invocation is active");
-        }
-        if runner.leases.lease_owns_repository_work(&lease)
-            && runner
-                .leases
-                .repository_has_active_work(&lease.canonical_repository)
-        {
-            anyhow::bail!("owner history close_turn rejected: repository work claim is active");
-        }
-
+        let resolved = core::resolve_repository(&runner.config_dir, project)
+            .map_err(|_| anyhow::anyhow!("repository history project is unavailable"))?;
         let history = crate::repository_history::RepositoryHistory::open(
             &runner.config_dir,
-            &lease.canonical_repository,
+            &resolved.canonical_repository,
         )?;
         let turn = history
             .turn(conversation_id, turn_id)?
             .context("owner history Turn is unavailable")?;
-        if turn.completed_at.is_some() {
-            anyhow::bail!("owner history Turn is already finalized");
+        if turn.completed_at.is_some() || turn.status != "active" {
+            return Ok(json!({
+                "kind":"repository_history_mutation",
+                "action":"close_turn",
+                "project":project,
+                "conversation_id":conversation_id,
+                "turn_id":turn_id,
+                "status":turn.status,
+                "closed":true,
+                "already_closed":true
+            }));
         }
+
         let final_state = json!({
             "outcome":"interrupted",
             "summary":"Closed manually by repository owner",
             "reason":"owner_close_turn"
         });
-        history.finalize_turn_with_state(
-            conversation_id,
-            turn_id,
-            crate::activity::now(),
-            "interrupted",
-            Some(&final_state),
-        )?;
-        session.changed.notify_waiters();
-        lease.activity.changed.notify_waiters();
+        let (live, _) = owner_live_turn_state(runner, project, conversation_id, turn_id)?;
+        if let Some((lease, session)) = live {
+            let transition = lease
+                .execution
+                .begin_repository_transition()
+                .map_err(|conflict| {
+                    anyhow::anyhow!("owner history close_turn execution conflict: {conflict:?}")
+                })?;
+            if transition.foreground_count() > 0 {
+                anyhow::bail!("This Turn cannot be closed yet because a foreground invocation is active. Try again after the current operation finishes.");
+            }
+            if runner.leases.lease_owns_repository_work(&lease)
+                && runner
+                    .leases
+                    .repository_has_active_work(&lease.canonical_repository)
+            {
+                anyhow::bail!("This Turn cannot be closed yet because a repository work claim is active. Try again after the current operation finishes.");
+            }
+            history.finalize_turn_with_state(
+                conversation_id,
+                turn_id,
+                crate::activity::now(),
+                "interrupted",
+                Some(&final_state),
+            )?;
+            session.changed.notify_waiters();
+            lease.activity.changed.notify_waiters();
+        } else {
+            // Persisted history can outlive its lease/session. With no exact live owner,
+            // closing only finalizes the orphaned history row and cannot interrupt live work.
+            history.finalize_turn_with_state(
+                conversation_id,
+                turn_id,
+                crate::activity::now(),
+                "interrupted",
+                Some(&final_state),
+            )?;
+        }
 
         Ok(json!({
             "kind":"repository_history_mutation",
@@ -2550,7 +2574,8 @@ fn owner_history_close_turn_route(
             "conversation_id":conversation_id,
             "turn_id":turn_id,
             "status":"interrupted",
-            "closed":true
+            "closed":true,
+            "already_closed":false
         }))
     })();
 
@@ -3633,16 +3658,17 @@ fn history_change_sse(project: &str, conversation_id: &str, turn_id: &str) -> By
     ))
 }
 
-fn resolve_owner_live_turn(
+fn owner_live_turn_state(
     runner: &Runner,
     project: &str,
     conversation_id: &str,
     turn_id: &str,
-) -> Result<(Arc<crate::lease::Lease>, Arc<crate::activity::Session>)> {
+) -> Result<(Option<(Arc<crate::lease::Lease>, Arc<crate::activity::Session>)>, bool)> {
     let repository = core::resolve_repository(&runner.config_dir, project)
         .map_err(|_| anyhow::anyhow!("repository history project is unavailable"))?
         .canonical_repository;
-    let mut conversation_matches = Vec::new();
+    let mut conversation_live = false;
+    let mut matched = None;
     for lease in runner
         .leases
         .live_leases()
@@ -3656,23 +3682,32 @@ fn resolve_owner_live_turn(
             .get(conversation_id)
             .cloned();
         if let Some(session) = session {
-            conversation_matches.push((lease, session));
+            conversation_live = true;
+            if session.current_turn_id().as_deref() == Some(turn_id) {
+                if matched.is_some() {
+                    anyhow::bail!("owner history live Turn is ambiguous");
+                }
+                matched = Some((lease, session));
+            }
         }
     }
-    if conversation_matches.is_empty() {
+    Ok((matched, conversation_live))
+}
+
+fn resolve_owner_live_turn(
+    runner: &Runner,
+    project: &str,
+    conversation_id: &str,
+    turn_id: &str,
+) -> Result<(Arc<crate::lease::Lease>, Arc<crate::activity::Session>)> {
+    let (matched, conversation_live) = owner_live_turn_state(runner, project, conversation_id, turn_id)?;
+    if let Some(matched) = matched {
+        return Ok(matched);
+    }
+    if !conversation_live {
         anyhow::bail!("owner history Conversation is not live");
     }
-
-    let mut turn_matches = conversation_matches
-        .into_iter()
-        .filter(|(_, session)| session.current_turn_id().as_deref() == Some(turn_id));
-    let matched = turn_matches
-        .next()
-        .context("owner history Turn is not the current live Turn")?;
-    if turn_matches.next().is_some() {
-        anyhow::bail!("owner history live Turn is ambiguous");
-    }
-    Ok(matched)
+    anyhow::bail!("owner history Turn is not the current live Turn")
 }
 fn owner_history_stream_route(
     runner: Arc<Runner>,
@@ -3703,9 +3738,19 @@ fn owner_history_stream_route(
     let (session, project, conversation_id, turn_id) = match resolved {
         Ok(value) => value,
         Err(error) => {
+            let message = error.to_string();
+            if message.contains("not live") || message.contains("current live Turn") {
+                let payload = format!("event: activity.closed\ndata: {}\n\n", json!({"message":message}));
+                return Response::builder()
+                    .status(StatusCode::OK)
+                    .header(CONTENT_TYPE, EVENT_STREAM)
+                    .header(hyper::header::CACHE_CONTROL, "no-store, no-cache, no-transform")
+                    .body(Full::new(Bytes::from(payload)).boxed_unsync())
+                    .expect("a repository history closed event response is always constructible");
+            }
             return json_response(
                 StatusCode::CONFLICT,
-                &json!({"error":"RepositoryHistoryNotLive","message":error.to_string()}),
+                &json!({"error":"RepositoryHistoryNotLive","message":message}),
             );
         }
     };
@@ -4253,6 +4298,48 @@ mod tests {
                 .as_deref(),
             Some(b"exact prompt".as_slice())
         );
+        let observe_url = format!(
+            "{origin}/r/test/history/observe?project=Fixture&conversation_id=model-chat&turn_id={}",
+            turn.turn_id
+        );
+        let response = client
+            .get(&observe_url)
+            .header(hyper::header::ACCEPT, EVENT_STREAM)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[hyper::header::CONTENT_TYPE], EVENT_STREAM);
+        let body = response.text().await.unwrap();
+        assert!(body.contains("event: activity.closed"), "{body}");
+        assert!(body.contains("Conversation is not live"), "{body}");
+
+        let close_url = format!(
+            "{origin}/r/test/history?project=Fixture&conversation_id=model-chat&action=close_turn&turn_id={}",
+            turn.turn_id
+        );
+        let response = client.put(&close_url).send().await.unwrap();
+        let status = response.status();
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "interrupted");
+        assert_eq!(body["closed"], true);
+        assert_eq!(body["already_closed"], false);
+        assert_eq!(
+            history
+                .turn("model-chat", &turn.turn_id)
+                .unwrap()
+                .unwrap()
+                .status,
+            "interrupted"
+        );
+        let response = client.put(&close_url).send().await.unwrap();
+        let status = response.status();
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "interrupted");
+        assert_eq!(body["already_closed"], true);
+
         let (older, _) = history
             .ensure_turn(
                 "model-chat",

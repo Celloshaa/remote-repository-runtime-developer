@@ -121,8 +121,9 @@ export interface RepositoryHistoryCloseTurnMutation {
   project: string;
   conversation_id: string;
   turn_id: string;
-  status: 'interrupted';
+  status: string;
   closed: boolean;
+  already_closed?: boolean;
 }
 
 export async function closeRepositoryTurn(
@@ -169,11 +170,9 @@ export async function deleteRepositoryTurn(
 export async function deleteRepositoryTurns(
   runner: string,
   project: string,
-  conversationId: string,
 ): Promise<RepositoryHistoryMutation> {
   const params = new URLSearchParams({
     project,
-    conversation_id: conversationId,
     action: 'delete_all',
     confirm: 'DELETE',
   });
@@ -205,6 +204,7 @@ export async function resetRepositoryHandoff(
 export interface RepositoryTurnObserverCallbacks {
   onOpen(): void;
   onChanged(): void;
+  onClosed(): void;
   onReconnecting(): void;
   onError(error: Error): void;
 }
@@ -250,6 +250,12 @@ export function observeRepositoryTurn(
     if (!closed) callbacks.onReconnecting();
   };
   source.addEventListener('activity.changed', () => callbacks.onChanged());
+  source.addEventListener('activity.closed', () => {
+    if (closed) return;
+    closed = true;
+    source.close();
+    callbacks.onClosed();
+  });
   return {
     close() {
       if (closed) return;

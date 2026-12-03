@@ -278,10 +278,12 @@ async fn reconnect(browser: &mut Browser) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn claim(target: &str, session: &str) -> Result<()> {
+pub(crate) async fn claim(target: &str, session: &str, repository: &Path, project: Option<&str>) -> Result<()> {
     let current = state().lock().await;
     let browser = current.as_ref().context("BROWSER_NOT_STARTED")?;
-    browser.pages.lock().expect("Browser pages").claim(target, session)
+    browser.pages.lock().expect("Browser pages").claim(target, super::linux_browser_targets::PageOwner {
+        session: session.to_owned(), repository: repository.to_path_buf(), project: project.map(str::to_owned),
+    })
 }
 
 pub(crate) async fn owned_targets(session: &str) -> Result<std::collections::HashSet<String>> {
@@ -290,6 +292,38 @@ pub(crate) async fn owned_targets(session: &str) -> Result<std::collections::Has
     reconnect(browser).await?;
     browser.observer.snapshot().await?;
     Ok(browser.pages.lock().expect("Browser pages").owned(session))
+}
+
+pub(crate) async fn owned_pages(config: &Path) -> Result<Vec<super::linux_browser_targets::OwnedPage>> {
+    let endpoint = existing_endpoint(config).await?;
+    let mut current = state().lock().await;
+    let browser = current.as_mut().context("BROWSER_NOT_STARTED")?;
+    if browser.endpoint != endpoint { bail!("BROWSER_INSTANCE_MISMATCH: managed browser identity changed"); }
+    reconnect(browser).await?;
+    browser.observer.snapshot().await?;
+    Ok(browser.pages.lock().expect("Browser pages").inventory())
+}
+
+pub(crate) async fn close_owned_target(config: &Path, target: &str) -> Result<()> {
+    let endpoint = existing_endpoint(config).await?;
+    {
+        let mut current = state().lock().await;
+        let browser = current.as_mut().context("BROWSER_NOT_STARTED")?;
+        if browser.endpoint != endpoint { bail!("BROWSER_INSTANCE_MISMATCH: managed browser identity changed"); }
+        reconnect(browser).await?;
+        browser.observer.snapshot().await?;
+        if !browser.pages.lock().expect("Browser pages").is_owned(target) {
+            bail!("PAGE_NOT_OWNED: Browser target is not owned by Developer");
+        }
+    }
+    reqwest::Client::builder().no_proxy().build()?
+        .get(format!("{endpoint}/json/close/{target}"))
+        .send().await?.error_for_status()?;
+    let mut current = state().lock().await;
+    let browser = current.as_mut().context("BROWSER_NOT_STARTED")?;
+    reconnect(browser).await?;
+    let _ = browser.observer.snapshot().await?;
+    Ok(())
 }
 
 fn profile_roots(profile: &Path) -> Result<Vec<u32>> {

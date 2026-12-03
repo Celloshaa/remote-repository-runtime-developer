@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::{collections::{HashMap, HashSet}, path::Path, sync::{Arc, Mutex}, time::Duration};
+use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::Duration};
 use tokio::{sync::{mpsc, oneshot}, task::JoinHandle};
 use tokio_tungstenite::tungstenite::Message;
 use super::linux_browser::{startup_endpoint_ready, startup_stage, startup_targets_enumerated};
@@ -33,10 +33,25 @@ pub(crate) fn environment() -> Result<Vec<(String, String)>> {
 }
 
 /// Identity/ownership survives observer replacement, just as Chrome does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PageOwner {
+    pub session: String,
+    pub repository: PathBuf,
+    pub project: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct OwnedPage {
+    pub target: String,
+    pub title: String,
+    pub url: String,
+    pub owner: PageOwner,
+}
+
 #[derive(Default)]
 pub(crate) struct Pages {
     targets: HashMap<String, Value>,
-    owners: HashMap<String, String>,
+    owners: HashMap<String, PageOwner>,
 }
 impl Pages {
     fn inherit(&mut self) {
@@ -68,18 +83,33 @@ impl Pages {
         self.inherit();
         self.owners.retain(|id, _| self.targets.contains_key(id));
     }
-    pub(crate) fn claim(&mut self, target: &str, session: &str) -> Result<()> {
-        if self.owners.get(target).is_some_and(|owner| owner != session) {
+    pub(crate) fn claim(&mut self, target: &str, owner: PageOwner) -> Result<()> {
+        if self.owners.get(target).is_some_and(|current| current.session != owner.session) {
             bail!("BROWSER_PAGE_OWNERSHIP: target belongs to another Work Session");
         }
-        self.owners.insert(target.into(), session.into());
+        self.owners.insert(target.into(), owner);
         self.inherit();
         Ok(())
     }
     pub(crate) fn owned(&self, session: &str) -> HashSet<String> {
-        self.owners.iter().filter(|(_, owner)| owner.as_str() == session)
+        self.owners.iter().filter(|(_, owner)| owner.session == session)
             .map(|(id, _)| id.clone()).collect()
     }
+    pub(crate) fn inventory(&self) -> Vec<OwnedPage> {
+        let mut pages = self.owners.iter().filter_map(|(target, owner)| {
+            let info = self.targets.get(target)?;
+            Some(OwnedPage {
+                target: target.clone(),
+                title: info["title"].as_str().unwrap_or("Developer Browser").to_owned(),
+                url: info["url"].as_str().unwrap_or_default().to_owned(),
+                owner: owner.clone(),
+            })
+        }).collect::<Vec<_>>();
+        pages.sort_by(|left, right| left.owner.repository.cmp(&right.owner.repository)
+            .then_with(|| left.title.cmp(&right.title)).then_with(|| left.target.cmp(&right.target)));
+        pages
+    }
+    pub(crate) fn is_owned(&self, target: &str) -> bool { self.owners.contains_key(target) }
     fn event(&mut self, value: &Value) {
         match value["method"].as_str() {
             Some("Target.targetCreated" | "Target.targetInfoChanged") => self.update(value["params"]["targetInfo"].clone()),
@@ -255,15 +285,21 @@ mod tests {
         let mut pages = Pages::default();
         let info = |id: &str, opener: &str| json!({"targetId":id,"type":"page","openerId":opener,"url":"http://localhost/same"});
         pages.replace(&[info("user", ""), info("other", ""), info("root", "")]);
-        pages.claim("root", "work").unwrap();
-        pages.claim("other", "another").unwrap();
+        let owner = |session: &str, repository: &str, project: &str| PageOwner {
+            session: session.into(), repository: PathBuf::from(repository), project: Some(project.into()),
+        };
+        pages.claim("root", owner("work", "/repo/a", "A")).unwrap();
+        pages.claim("other", owner("another", "/repo/b", "B")).unwrap();
         pages.update(info("nested", "callback"));
         pages.update(info("callback", "root"));
         pages.update(json!({"targetId":"frame","type":"iframe","openerId":"root"}));
         assert_eq!(pages.owned("work"), ["root", "callback", "nested"].map(str::to_owned).into());
         pages.replace(&[info("nested", "callback"), info("callback", "root"), info("user", ""), info("other", "")]);
         assert_eq!(pages.owned("work"), ["callback", "nested"].map(str::to_owned).into());
-        assert!(pages.claim("other", "work").is_err());
+        let inventory = pages.inventory();
+        assert!(inventory.iter().filter(|page| page.owner.session == "work")
+            .all(|page| page.owner.repository == PathBuf::from("/repo/a") && page.owner.project.as_deref() == Some("A")));
+        assert!(pages.claim("other", owner("work", "/repo/a", "A")).is_err());
         pages.event(&json!({"method":"Target.targetDestroyed","params":{"targetId":"nested"}}));
         assert!(!pages.owned("work").contains("nested"));
     }

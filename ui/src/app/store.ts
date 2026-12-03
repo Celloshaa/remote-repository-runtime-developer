@@ -312,7 +312,7 @@ export function createAppStore() {
     const oldProject = state.projects?.find(project => project.name === params.get('project'));
     const path = params.get('repository') ?? oldProject?.working_dirs[0] ?? null;
     const view = params.get('view') ?? (location.hash.startsWith('#plan') ? 'plan' : 'home');
-    const destination = view === 'guidance' ? 'console' : ['home','repositories','connection','environment','access','preferences','settings','help','usage','deployment','overview','plan','console','preview','handoff','executions','repository-settings','memory','capabilities'].includes(view) ? view : 'home';
+    const destination = view === 'guidance' ? 'console' : ['home','repositories','connection','environment','access','preferences','settings','help','usage','deployment','overview','plan','console','preview','handoff','executions','repository-settings','memory','capabilities','browser'].includes(view) ? view : 'home';
     restoredUrl = location.href;
     navigate(destination, path, false);
   }
@@ -489,7 +489,7 @@ export function createAppStore() {
     }
     clearRunnerContext();
     setState({ selectedRunner: slug, error: null, notice: `Selected ${slug} in this tab.` });
-    navigate(['home', 'environment', 'access', 'preferences', 'connection', 'help', 'deployment', 'usage', 'repositories', 'memory', 'capabilities'].includes(state.view) ? state.view : 'home', null);
+    navigate(['home', 'environment', 'access', 'preferences', 'connection', 'help', 'deployment', 'usage', 'repositories', 'memory', 'capabilities', 'browser'].includes(state.view) ? state.view : 'home', null);
     const [projectsLoaded, onboardingLoaded] = await Promise.all([
       listProjects(),
       loadOnboarding(),
@@ -1292,11 +1292,10 @@ export function createAppStore() {
     const snapshot = state.historyRepository;
     const runner = state.selectedRunner;
     const repositoryPath = state.workspacePath;
-    const conversationId = snapshot?.conversation?.conversation_id;
-    if (!snapshot || !runner || !repositoryPath || !conversationId || state.historyLoading) return 0;
+    if (!snapshot || !runner || !repositoryPath || state.historyLoading) return 0;
     setState({ historyLoading: true, historyError: null });
     try {
-      const result = await deleteRepositoryTurns(runner, snapshot.project, conversationId);
+      const result = await deleteRepositoryTurns(runner, snapshot.project);
       if (!historyIdentityCurrent(snapshot, runner, repositoryPath)) return result.deleted;
       await reloadRepositoryHistoryAfterMutation(snapshot, runner, repositoryPath);
       return result.deleted;
