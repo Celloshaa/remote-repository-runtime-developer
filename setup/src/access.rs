@@ -423,6 +423,10 @@ fn machine_application_domain(public_hostname: &str, slug: &str) -> String {
     format!("{public_hostname}/r/{slug}/connection-machine")
 }
 
+fn push_application_domain(public_hostname: &str, slug: &str) -> String {
+    format!("{public_hostname}/r/{slug}/push/event")
+}
+
 async fn ensure_machine_bypass_policy(
     api: &Cloudflare,
     account_id: &str,
@@ -509,6 +513,22 @@ pub async fn ensure(api: &Cloudflare, account_id: &str, plan: &Plan) -> Result<A
     .await?;
     ensure_machine_bypass_policy(api, account_id, &machine).await?;
 
+    let push_domain = push_application_domain(public_hostname, &plan.slug);
+    let push = ensure_application(
+        api,
+        account_id,
+        &existing,
+        &identity_provider_id,
+        &format!("Repository Runtime Push {}", plan.slug),
+        &push_domain,
+        ApplicationOptions {
+            path_cookie_attribute: false,
+            managed_oauth: false,
+        },
+    )
+    .await?;
+    ensure_machine_bypass_policy(api, account_id, &push).await?;
+
     let runner = ensure_application(
         api,
         account_id,
@@ -539,10 +559,14 @@ pub async fn ensure(api: &Cloudflare, account_id: &str, plan: &Plan) -> Result<A
 mod oauth_tests {
 
     #[test]
-    fn machine_application_is_scoped_to_exact_health_path() {
+    fn machine_channels_are_scoped_to_exact_paths() {
         assert_eq!(
             machine_application_domain("developer.example.test", "desktop"),
             "developer.example.test/r/desktop/connection-machine"
+        );
+        assert_eq!(
+            push_application_domain("developer.example.test", "desktop"),
+            "developer.example.test/r/desktop/push/event"
         );
     }
 

@@ -4,21 +4,24 @@ import { Icon, type IconName } from '../design/primitives/Icon';
 import type { AppStore } from '../app/store';
 import { OperationalStatus } from './OperationalStatus';
 
-const NAVIGATION: Array<{ id: string; label: string; icon: IconName }> = [
+const DEVELOPER_NAVIGATION: Array<{ id: string; label: string; icon: IconName }> = [
   { id: 'capabilities', label: 'Tools', icon: 'capabilities' },
   { id: 'memory', label: 'Runner Memory', icon: 'learnings' },
+];
+
+const MACHINE_NAVIGATION: Array<{ id: string; label: string; icon: IconName }> = [
   { id: 'connection', label: 'Connection', icon: 'connection' },
   { id: 'environment', label: 'Environment', icon: 'settings' },
+  { id: 'access', label: 'Tokens & proxy', icon: 'connection' },
+  { id: 'usage', label: 'Usage & limits', icon: 'capabilities' },
 ];
 
 const SECONDARY: Array<{ id: string; label: string; icon: IconName }> = [
-  { id: 'access', label: 'Tokens & proxy', icon: 'connection' },
-  { id: 'usage', label: 'Usage & limits', icon: 'capabilities' },
   { id: 'preferences', label: 'Preferences', icon: 'settings' },
   { id: 'help', label: 'Help', icon: 'help' },
 ];
 
-const REPOSITORY_VIEWS = new Set(['overview', 'plan', 'activity', 'executions', 'repository-settings']);
+const REPOSITORY_VIEWS = new Set(['overview', 'plan', 'console', 'preview', 'handoff', 'executions', 'repository-settings']);
 
 function activeDestination(view: string): string {
   if (REPOSITORY_VIEWS.has(view)) return 'repositories';
@@ -86,12 +89,12 @@ export function Navigation(props: {
                   classList={{ 'rr-nav__item--active': state.workspacePath === repository }}
                   aria-current={state.workspacePath === repository ? 'location' : undefined}
                   title={repository}
-                  onClick={() => { props.store.navigate('activity', repository); props.onClose(); }}>
+                  onClick={() => { props.store.navigate('console', repository); props.onClose(); }}>
                   <Icon name="repositories" /><span>{project.name}</span>
                 </button>
                 <For each={state.activeSessions.filter(session => (state.projects?.find(item => item.name === session.project)?.working_dirs[0] ?? session.repository) === repository)}>{session =>
                   <button type="button" class="rr-nav__item rr-nav__work" title={session.title}
-                    onClick={() => { props.store.navigate('activity', repository, true, { session: session.session_id }); props.onClose(); }}>
+                    onClick={() => { props.store.navigate('console', repository, true, { session: session.session_id }); props.onClose(); }}>
                     <span>{session.title}</span><small>{session.state}</small>
                   </button>
                 }</For>
@@ -100,13 +103,20 @@ export function Navigation(props: {
           }</For>
         </Show>
       </nav>
-      <nav class="rr-nav__primary" aria-label="Tools">
-        <For each={NAVIGATION}>{navButton}</For>
+      <nav class="rr-nav__primary" aria-label="Developer">
+        <span class="rr-nav__section-label">Developer</span>
+        <For each={DEVELOPER_NAVIGATION}>{navButton}</For>
+      </nav>
+
+      <nav class="rr-nav__primary rr-nav__machine-tools" aria-label="Machine">
+        <span class="rr-nav__section-label">Machine</span>
+        <For each={MACHINE_NAVIGATION}>{navButton}</For>
       </nav>
 
       <div class="rr-nav__spacer" />
 
-      <nav class="rr-nav__secondary" aria-label="Product">
+      <nav class="rr-nav__secondary" aria-label="Settings">
+        <span class="rr-nav__section-label">Settings</span>
         <For each={SECONDARY}>{navButton}</For>
       </nav>
 

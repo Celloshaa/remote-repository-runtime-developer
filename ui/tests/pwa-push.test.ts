@@ -6,6 +6,8 @@ test('mobile PWA uses explicit PushManager subscription and persistent service-w
   const index = readFileSync('ui/index.html', 'utf8');
   const bootstrap = readFileSync('ui/src/index.tsx', 'utf8');
   const control = readFileSync('ui/src/features/activity/PushNotificationControl.tsx', 'utf8');
+  const manage = readFileSync('ui/src/pages/ManagePage.tsx', 'utf8');
+  const consoleSource = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
   const api = readFileSync('ui/src/api/push.ts', 'utf8');
   const worker = readFileSync('ui/public/sw.js', 'utf8');
   const manifest = JSON.parse(readFileSync('ui/public/manifest.webmanifest', 'utf8'));
@@ -40,6 +42,15 @@ test('mobile PWA uses explicit PushManager subscription and persistent service-w
   assert.match(control, /createEffect/);
   assert.match(control, /subscription\.options\.applicationServerKey/);
   assert.match(control, /removePushSubscription/);
+  assert.match(control, /beforeinstallprompt/);
+  assert.match(control, /appinstalled/);
+  assert.match(control, /display-mode: standalone/);
+  assert.match(control, /Install app/);
+  assert.match(control, /Add to Home screen/);
+  assert.match(control, /model requests, model responses and Turn updates/);
+  assert.match(manage, /class="rr-pwa-tools"/);
+  assert.match(manage, /<PushNotificationControl runner=\{state\.selectedRunner\} \/>/);
+  assert.doesNotMatch(consoleSource, /PushNotificationControl/);
   assert.doesNotMatch(control, /setInterval|EventSource|localStorage/);
 
   assert.match(api, /\/push/);

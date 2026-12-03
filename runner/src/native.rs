@@ -4815,15 +4815,6 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
             .unwrap_or_else(|| "closed".to_owned()),
         None => "interrupted".to_owned(),
     };
-    loop {
-        let changed = session.changed.notified();
-        let wait = repository_history(runner, &lease)
-            .and_then(|history| history.owner_input_wait_required(&turn_id))?;
-        if !wait {
-            break;
-        }
-        changed.await;
-    }
     let transition = match lease.execution.begin_repository_transition() {
         Ok(permit) => permit,
         Err(conflict) => return Ok(execution_conflict(conflict, "close_repository")),
@@ -5170,6 +5161,25 @@ for line in sys.stdin:
         assert_eq!(thread[0].answer_text.as_deref(), Some("Verified"));
         assert_eq!(thread[0].delivered_event_id.as_deref(), Some(anchor));
         history.clear_guidance(&work.id, turn).unwrap();
+        assert!(history.append_review_with_owner_input_requests(
+            &work.id,
+            crate::repository_history::AutoLogItemWrite {
+                item_id: "review:unanswered-model-owner-request",
+                turn_id: turn,
+                occurred_at: crate::activity::now(),
+                kind: "review",
+                tool: None,
+                summary: "Need owner input while independent work continues",
+                status: Some("success"),
+                request_preview: None,
+                result_preview: None,
+                detail: None,
+            },
+            &["Need owner confirmation"],
+        ).unwrap());
+        assert!(history.guidance(turn).unwrap().iter().any(|record| {
+            record.direction == "model_to_owner" && record.answer_text.is_none()
+        }));
         last_link = history.latest_log_item_id(turn).unwrap();
         let a = history.append_guidance(&work.id, turn, "A", false, crate::activity::now()).unwrap();
         let b = history.append_guidance(&work.id, turn, "B", true, crate::activity::now()).unwrap();
@@ -5218,9 +5228,14 @@ for line in sys.stdin:
         assert_eq!(batch["thread"][2]["id"], c.guidance_id);
         final_args["review_of"] = correlation["linked_event_id"].clone();
         final_args["review"]["guidance_answers"] = json!([{"guidance_id":c.guidance_id,"answer":"Answered C"}]);
-        let (completed, _) = finalize(final_args).await;
+        let (completed, _) = tokio::time::timeout(Duration::from_secs(2), finalize(final_args))
+            .await
+            .expect("unanswered model_to_owner input must not block natural finalization");
         assert_eq!(completed["structuredContent"]["closed"], true, "{completed}");
         assert_eq!(history.turn(&work.id, turn).unwrap().unwrap().status, "completed");
+        assert!(history.guidance(turn).unwrap().iter().any(|record| {
+            record.direction == "model_to_owner" && record.answer_text.is_none()
+        }));
         assert!(history.append_guidance(&work.id, turn, "Too late", false, crate::activity::now()).is_err());
         let closed = outcome_value(dispatch_native(&runner,&call(CLOSE_REPOSITORY,json!({
             "lease":token,"turn_id":turn,"work_session":session,"handoff_delta":{},"next_action":"Acceptance complete"

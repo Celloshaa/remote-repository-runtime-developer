@@ -1,6 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { GuidanceConversation } from './GuidancePanel';
-import { PushNotificationControl } from './PushNotificationControl';
 import type {
   JsonObject,
   OpenRepositoryOutputHistoryTurnsItem,
@@ -137,6 +136,7 @@ export function ConsolePanel(props: Props) {
   const repository = () => state.historyRepository;
   const turns = () => props.store.repositoryTurns();
   const totalTurns = () => turns().length;
+  const hasActiveTurn = createMemo(() => turns().some(turn => turn.status === 'active'));
   const pageTurns = createMemo(() => turns().slice(page() * 10, page() * 10 + 10));
   // History refresh replaces snapshots, but the focused composer belongs to the Turn ID.
   const pageTurnIds = () => pageTurns().map(turn => turn.turn_id);
@@ -358,11 +358,8 @@ export function ConsolePanel(props: Props) {
 
   async function clearTurns(): Promise<void> {
     const opened = repository();
-    if (!opened || clearingTurns() || deletingTurnId()) return;
-    const hasLiveTurn = Boolean(opened.turn_id);
-    const message = hasLiveTurn
-      ? 'Delete every stored Turn for this repository except the current live Turn? Deleted logs and Guidance will be removed. Retained outputs remain in Preview.'
-      : 'Delete every stored Turn for this repository? Logs and Guidance will be removed. Retained outputs remain in Preview.';
+    if (!opened || hasActiveTurn() || clearingTurns() || deletingTurnId()) return;
+    const message = 'Delete every stored Turn for this repository? Logs and Guidance will be removed. Retained outputs remain in Preview.';
     if (!window.confirm(message)) return;
     setClearingTurns(true);
     try {
@@ -397,15 +394,6 @@ export function ConsolePanel(props: Props) {
                 <span class="sub">{opened().project} repository Turn history · newest first · details load on demand</span>
               </div>
               <div class="console-actions">
-                <PushNotificationControl runner={state.selectedRunner} />
-                <button
-                  class="danger-action"
-                  type="button"
-                  disabled={state.historyLoading || clearingTurns() || totalTurns() === 0}
-                  onClick={() => void clearTurns()}
-                >
-                  {clearingTurns() ? 'Clearing…' : 'Clear turns'}
-                </button>
                 {pager()}
               </div>
             </div>
@@ -448,6 +436,7 @@ export function ConsolePanel(props: Props) {
                           <span class="turn-disclosure-label">{open() ? 'Hide' : 'Details'}</span>
                         </button>
                         <div class="turnhead-copy">
+                          <time class="turn-date">{exactDateTime(turn().started_at)}</time>
                           <div class="titleline">
                             <strong>{active() ? 'CURRENT TURN' : `TURN ${position()}`}</strong>
                             <Show
@@ -471,11 +460,14 @@ export function ConsolePanel(props: Props) {
                               <span class="pill">Needs you {guidanceNeedsOwnerInput()[turnId]}</span>
                             </Show>
                           </div>
+                          <div class="excerpt">{promptPreview(turn())}</div>
+                        </div>
+                        <div class="turnhead-actions">
                           <div class="identityline">
                             <button
                               class="id-copy"
                               type="button"
-                              aria-label={`Copy Conversation ID ${turn().conversation_id}`}
+                              aria-label={`C ${compactId(turn().conversation_id)} — Copy Conversation ID ${turn().conversation_id}`}
                               title={`Copy Conversation ID: ${turn().conversation_id}`}
                               onClick={event => void copyIdentity(event, turn().conversation_id)}
                             >
@@ -484,16 +476,13 @@ export function ConsolePanel(props: Props) {
                             <button
                               class="id-copy"
                               type="button"
-                              aria-label={`Copy Turn ID ${turnId}`}
+                              aria-label={`T ${compactId(turnId)} — Copy Turn ID ${turnId}`}
                               title={`Copy Turn ID: ${turnId}`}
                               onClick={event => void copyIdentity(event, turnId)}
                             >
                               T {compactId(turnId)}
                             </button>
                           </div>
-                          <div class="excerpt">{promptPreview(turn())}</div>
-                        </div>
-                        <div class="turnhead-actions">
                           <div>
                             <Show when={confirmDeleteTurnId() === turnId} fallback={
                               <button class="danger-link" type="button" aria-label={`Delete Turn ${turnId}`}
@@ -507,8 +496,7 @@ export function ConsolePanel(props: Props) {
                               <button type="button" disabled={Boolean(deletingTurnId())} onClick={() => setConfirmDeleteTurnId(null)}>Cancel</button>
                             </Show>
                           </div>
-                          <div class="turntime">
-                            {exactDateTime(turn().started_at)}
+                          <div class="turnstats">
                             <small>{turnLogCount(turn())} log items · {turnArtifactCount(turn())} artifacts</small>
                             <small>{open() ? 'Hide details' : turn().hydrated ? 'Show details' : 'Show more · lazy'}</small>
                           </div>
@@ -666,6 +654,25 @@ export function ConsolePanel(props: Props) {
             </section>
 
             <div class="bottom">{pager()}</div>
+            <details class="console-history-actions">
+              <summary>History actions</summary>
+              <div class="console-history-actions__body">
+                <div>
+                  <strong>Clear Turn history</strong>
+                  <small>Deletes stored Turns, logs and Guidance. Retained outputs stay in Preview.</small>
+                </div>
+                <button
+                  class="danger-action"
+                  type="button"
+                  disabled={hasActiveTurn() || state.historyLoading || clearingTurns() || totalTurns() === 0}
+                  title={hasActiveTurn() ? 'Finish or close the active Turn before clearing history.' : 'Delete stored Turn history.'}
+                  onClick={() => void clearTurns()}
+                >
+                  {clearingTurns() ? 'Clearing…' : 'Clear turns'}
+                </button>
+              </div>
+              <Show when={hasActiveTurn()}><small>History clearing is unavailable while a Turn is active.</small></Show>
+            </details>
           </>
         )}
       </Show>

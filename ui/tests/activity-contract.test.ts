@@ -21,6 +21,8 @@ test('repository observability exposes Console v4 and one current Handoff withou
   assert.doesNotMatch(manage, /<ReportsPanel/);
 
   const consoleSource = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
+  const navigationSource = readFileSync('ui/src/components/Navigation.tsx', 'utf8');
+  const appSource = readFileSync('ui/src/app/App.tsx', 'utf8');
   assert.doesNotMatch(consoleSource, /CONSOLE VISUAL ORACLE v4 · STRICT REPOSITORY SCOPE/);
   assert.match(consoleSource, /aria-label="Repository Conversation turns"/);
   assert.doesNotMatch(consoleSource, /class="turnhead" role="button"/);
@@ -28,11 +30,17 @@ test('repository observability exposes Console v4 and one current Handoff withou
   assert.match(consoleSource, /aria-expanded=\{open\(\)\}/);
   assert.match(consoleSource, /aria-controls=\{`turn-details-\$\{turnId\}`\}/);
   assert.match(consoleSource, /id=\{`turn-details-\$\{turnId\}`\}/);
-  assert.match(consoleSource, /aria-label=\{`Copy Conversation ID/);
+  assert.match(consoleSource, /aria-label=\{`C \$\{compactId\(turn\(\)\.conversation_id\)\} — Copy Conversation ID/);
+  assert.match(consoleSource, /aria-label=\{`T \$\{compactId\(turnId\)\} — Copy Turn ID/);
   const observabilityCss = readFileSync('ui/src/features/activity/observability.css', 'utf8');
   assert.match(observabilityCss, /\.turn-disclosure\{min-width:76px;height:44px/);
   assert.match(observabilityCss, /\.id-copy\{min-height:44px/);
   assert.match(observabilityCss, /\.turnhead-copy\{min-width:0;user-select:text/);
+  assert.match(observabilityCss, /\.show\{display:inline-flex;align-items:center;min-height:28px/);
+  assert.match(observabilityCss, /\.meta summary\{display:inline-flex;align-items:center;min-height:28px/);
+  assert.match(observabilityCss, /\.time\{[^}]*color:var\(--rr-text-dim\)/);
+  assert.match(observabilityCss, /\.metagrid span\{[^}]*color:var\(--rr-text-dim\)/);
+  assert.match(observabilityCss, /\.latest-live\{[^}]*color:var\(--rr-text-dim\)/);
   assert.match(consoleSource, /User prompt/);
   assert.match(consoleSource, /Execution log/);
   assert.match(consoleSource, /View in Preview/);
@@ -43,6 +51,20 @@ test('repository observability exposes Console v4 and one current Handoff withou
   assert.match(consoleSource, /Close turn/);
   assert.match(consoleSource, /closeActiveRepositoryTurn/);
   assert.match(consoleSource, /event\.stopPropagation\(\)/);
+  const turnDate = consoleSource.indexOf('class="turn-date"');
+  const promptExcerpt = consoleSource.indexOf('class="excerpt"');
+  const identityActions = consoleSource.indexOf('class="identityline"');
+  assert(turnDate >= 0 && promptExcerpt > turnDate, 'Turn date must appear above the prompt summary');
+  assert(identityActions > promptExcerpt, 'technical C/T copy actions must stay below the prompt summary');
+  assert.match(consoleSource, /class="console-history-actions"/);
+  assert.match(consoleSource, /hasActiveTurn\(\) \|\| state\.historyLoading/);
+  const consoleHeader = consoleSource.slice(consoleSource.indexOf('class="bar"'), consoleSource.indexOf('console-history-error'));
+  assert.doesNotMatch(consoleHeader, /Clear turns/);
+  assert.match(navigationSource, /aria-label="Developer"/);
+  assert.match(navigationSource, /aria-label="Machine"/);
+  assert.match(navigationSource, /aria-label="Settings"/);
+  assert.match(navigationSource, /navigate\('console', repository/);
+  assert.doesNotMatch(navigationSource, /navigate\('activity', repository/);
 
   const handoff = readFileSync('ui/src/features/activity/HandoffPanel.tsx', 'utf8');
   assert.match(handoff, /Current repository state/);

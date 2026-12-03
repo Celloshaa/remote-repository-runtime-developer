@@ -1932,7 +1932,7 @@ mod tests {
     #[test]
     fn retained_complementary_frontier() {
         let retained: Value = serde_json::from_str(include_str!(
-            "../../docs/reassessment/2026-10-10/PHASE1_WORKERS_AI_QWEN_RANKS.json"
+            "../tests/fixtures/workers-ai-qwen-ranks.json"
         ))
         .unwrap();
         let corpus = retained["request_fixture"]["corpus"].as_array().unwrap();

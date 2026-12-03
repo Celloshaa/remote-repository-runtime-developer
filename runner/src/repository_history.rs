@@ -1279,18 +1279,6 @@ impl RepositoryHistory {
         }
     }
 
-    pub(crate) fn owner_input_wait_required(&self, turn_id: &str) -> Result<bool> {
-        let connection = self.connection()?;
-        Ok(connection.query_row(
-            "SELECT
-               EXISTS(SELECT 1 FROM turn_guidance WHERE turn_id=?1 AND direction='model_to_owner' AND answer_text IS NULL)
-               AND NOT EXISTS(SELECT 1 FROM turn_guidance WHERE turn_id=?1 AND direction='owner_to_model' AND answer_text IS NULL AND delivered_event_id IS NULL)
-               AND NOT EXISTS(SELECT 1 FROM turn_guidance WHERE turn_id=?1 AND direction='model_to_owner' AND answer_text IS NOT NULL AND delivered_event_id IS NULL)",
-            [turn_id],
-            |row| row.get(0),
-        )?)
-    }
-
     pub(crate) fn validate_guidance_answers(&self, turn_id: &str, event: &str, review: &Value) -> Result<()> {
         let connection = self.connection()?;
         validate_guidance_answers_with_connection(&connection, turn_id, event, review)
