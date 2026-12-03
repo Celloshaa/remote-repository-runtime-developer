@@ -136,7 +136,6 @@ export function ConsolePanel(props: Props) {
   const repository = () => state.historyRepository;
   const turns = () => props.store.repositoryTurns();
   const totalTurns = () => turns().length;
-  const hasActiveTurn = createMemo(() => turns().some(turn => turn.status === 'active'));
   const pageTurns = createMemo(() => turns().slice(page() * 10, page() * 10 + 10));
   // History refresh replaces snapshots, but the focused composer belongs to the Turn ID.
   const pageTurnIds = () => pageTurns().map(turn => turn.turn_id);
