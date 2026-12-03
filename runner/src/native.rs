@@ -5316,7 +5316,7 @@ for line in sys.stdin:
                 let token = opened["lease"].as_str().unwrap();
                 let turn_id = opened["turn_id"].as_str().unwrap();
                 let lease = runner.leases.get(token).unwrap();
-                let session = resolve_work_session(&lease, opened["work_session"].as_str()).unwrap();
+                let session = resolve_work_session(&lease, opened["work_session"].as_str()).ok().unwrap();
                 let history = repository_history(&runner, &lease).unwrap();
                 match scenario {
                     "dirty_changed" | "publish" | "push_failed" | "ancestry_failed" => {
