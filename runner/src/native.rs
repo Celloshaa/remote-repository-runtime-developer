@@ -5379,7 +5379,7 @@ for line in sys.stdin:
                         assert!(reason.contains(match scenario {
                             "push_failed" => "source publication push failed",
                             "ancestry_failed" => "does not contain source publication commit",
-                            _ => "configured for development branch",
+                            _ => "source publication requires a tracking branch",
                         }), "{reason}");
                         if scenario != "wrong_branch" {
                             assert_eq!(publication["local_commit"], git(&["rev-parse", "HEAD"]));
