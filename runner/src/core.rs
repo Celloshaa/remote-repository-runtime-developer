@@ -376,6 +376,11 @@ mod tests {
     #[test]
     fn server_instructions_keep_discovery_and_document_lifecycle_guidance() {
         let instructions = super::server_instructions();
+        assert!(instructions.contains("continuous working session"));
+        assert!(instructions.contains("review.owner_input_requests"));
+        assert!(instructions.contains("Owner replies continue the same Turn"));
+        assert!(instructions.contains("Continue independent work while waiting"));
+        assert!(instructions.contains("Do not send a final answer or finalize merely to request input"));
         assert!(instructions.contains("discover_tools"));
         assert!(
             instructions.contains("register it with manage_artifacts before Turn finalization")

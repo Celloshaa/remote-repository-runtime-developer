@@ -3156,7 +3156,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Mandatory terminal repository-work step before the assistant sends its final user-visible response: finalize the current Turn and close only the referenced repository lease ownership. If this Turn owns unpublished source changes, source_commit_subject and source_commit_body must contain model-authored human commit prose; the backend appends Turn/Conversation/source-publication metadata, publishes only to the Project's canonical development branch, proves remote ancestry, and blocks terminalization on any publication failure or ambiguous dirty baseline. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. When outcome is omitted, successful close records the Turn as completed. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success when an explicit non-success outcome is supplied. Finalizes an unfinished Turn and releases its execution lease; an already finalized Turn remains unchanged. Omitting outcome releases unfinished work as interrupted, never as proven completion. Conversation identity persists.",
+      "description": "Mandatory terminal repository-work step before the assistant sends its final user-visible response: finalize the current Turn and close only the referenced repository lease ownership. If this Turn owns unpublished source changes, source_commit_subject and source_commit_body must contain model-authored human commit prose; the backend appends Turn/Conversation/source-publication metadata, publishes only to the Project's canonical development branch, proves remote ancestry, and blocks terminalization on publication failure or ambiguous current-Turn ownership. An unchanged inherited dirty baseline requires no source publication and permits truthful finalization while preserving pre-existing changes. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. When outcome is omitted, successful close records the Turn as completed. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success when an explicit non-success outcome is supplied. Finalizes an unfinished Turn and releases its execution lease; an already finalized Turn remains unchanged. Omitting outcome releases unfinished work as interrupted, never as proven completion. Conversation identity persists.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3311,7 +3311,7 @@
                 "type": "string"
               },
               "owner_input_requests": {
-                "description": "Use only when the current Turn needs non-secret owner input to continue. Each request becomes a model-to-owner message in the existing Live Guidance thread. Omit when no owner input is needed.",
+                "description": "Use whenever the agent needs input from the owner during the active Turn. Each request is sent through the existing Live Guidance thread and replies continue the same Turn. Requests may be made repeatedly. Continue independent work while waiting whenever possible; wait when no useful work can proceed without the reply. Do not finalize the Turn merely because owner input is pending. Omit when no owner input is needed.",
                 "items": {
                   "additionalProperties": false,
                   "properties": {
@@ -3414,7 +3414,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Finalize the current Developer Turn exactly once before the final answer, recording outcome, final_summary, verification in review, handoff_delta and next_action. If this Turn owns unpublished source changes, source_commit_subject and source_commit_body must contain model-authored human commit prose; the backend appends Turn/Conversation/source-publication metadata, publishes only to the Project's canonical development branch, proves remote ancestry, and blocks terminalization on any publication failure or ambiguous dirty baseline. The repository lease stays available and the durable Conversation remains unchanged. Further work needs a new Turn via open_repository or open_ephemeral_workspace. Retry the same final state safely; conflicting finalization is rejected.",
+      "description": "An active Developer Turn is a continuous working session. Keep it active while the task is in progress and communicate with the owner through Live Guidance. Do not send a final answer merely to request owner input. Finalize the current Developer Turn when work is complete, the owner stops it, or another terminal condition exists, before the final answer, recording outcome, final_summary, verification in review, handoff_delta and next_action. If this Turn owns unpublished source changes, source_commit_subject and source_commit_body must contain model-authored human commit prose; the backend appends Turn/Conversation/source-publication metadata, publishes only to the Project's canonical development branch, proves remote ancestry, and blocks terminalization on publication failure or ambiguous current-Turn ownership. An unchanged inherited dirty baseline requires no source publication and permits truthful finalization while preserving pre-existing changes. The repository lease stays available and the durable Conversation remains unchanged. Further work needs a new Turn via open_repository or open_ephemeral_workspace. Retry the same final state safely; conflicting finalization is rejected.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3569,7 +3569,7 @@
                 "type": "string"
               },
               "owner_input_requests": {
-                "description": "Use only when the current Turn needs non-secret owner input to continue. Each request becomes a model-to-owner message in the existing Live Guidance thread. Omit when no owner input is needed.",
+                "description": "Use whenever the agent needs input from the owner during the active Turn. Each request is sent through the existing Live Guidance thread and replies continue the same Turn. Requests may be made repeatedly. Continue independent work while waiting whenever possible; wait when no useful work can proceed without the reply. Do not finalize the Turn merely because owner input is pending. Omit when no owner input is needed.",
                 "items": {
                   "additionalProperties": false,
                   "properties": {
@@ -3887,7 +3887,7 @@
                 "type": "string"
               },
               "owner_input_requests": {
-                "description": "Use only when the current Turn needs non-secret owner input to continue. Each request becomes a model-to-owner message in the existing Live Guidance thread. Omit when no owner input is needed.",
+                "description": "Use whenever the agent needs input from the owner during the active Turn. Each request is sent through the existing Live Guidance thread and replies continue the same Turn. Requests may be made repeatedly. Continue independent work while waiting whenever possible; wait when no useful work can proceed without the reply. Do not finalize the Turn merely because owner input is pending. Omit when no owner input is needed.",
                 "items": {
                   "additionalProperties": false,
                   "properties": {
@@ -8749,7 +8749,7 @@
         "events": {},
         "tools": {}
       },
-      "instructions": "Developer is local-first. Use discover_tools; search runner_memory. Open exact user_prompt/interaction_id/turn_id. close_repository releases. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files=Turn Artifacts: register it with manage_artifacts before Turn finalization with exact live lease/work_session/turn_id; not source/tests/config/migrations/cache/temp. Use local_url/online_url; HTML/static get_preview(path) after register. External hosting only if owner explicitly asks. staging only those Turn-owned document paths;verifying the tracking remote contains the commit; preserve local work and report the exact blocker.",
+      "instructions": "An active Developer Turn is a continuous working session. Use review.owner_input_requests for owner communication within that Turn, repeatedly as needed. Owner replies continue the same Turn. Continue independent work while waiting; wait only when the reply is the sole remaining dependency. Do not send a final answer or finalize merely to request input. Developer is local-first. Use discover_tools; search runner_memory. Open exact user_prompt/interaction_id/turn_id. close_repository releases. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files=Turn Artifacts: register it with manage_artifacts before Turn finalization with exact live lease/work_session/turn_id; not source/tests/config/migrations/cache/temp. Use local_url/online_url; HTML/static get_preview(path) after register. External hosting only if owner explicitly asks. staging only those Turn-owned document paths;verifying the tracking remote contains the commit; preserve local work and report the exact blocker.",
       "resultType": "complete",
       "supportedVersions": [
         "2026-07-28"
