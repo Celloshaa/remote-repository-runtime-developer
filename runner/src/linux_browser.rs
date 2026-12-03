@@ -791,7 +791,7 @@ mod tests {
             // cannot prevent that callback.
             stage.set("parent target activation");
             cdp(&mut first_socket, 17, "Target.activateTarget", serde_json::json!({"targetId":parent_target})).await;
-            claim(parent_target, "fixture").await.unwrap();
+            claim(parent_target, "fixture", &root, Some("fixture")).await.unwrap();
             stage.set("parent rendered document record");
             let parent = records.recv().await.unwrap();
             compare_desktop(&parent, &parent);
