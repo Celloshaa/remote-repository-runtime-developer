@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 25ff6b1a34e7012d98868423da0d6c0025c04171f40870865585d646da01dabe
+// sha256: 557a458ea1b658d995d22e3023b49739e6a074dbc8cf747237ae51aae9bdc560
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "25ff6b1a34e7012d98868423da0d6c0025c04171f40870865585d646da01dabe";
+export const CONTRACT_SHA256 = "557a458ea1b658d995d22e3023b49739e6a074dbc8cf747237ae51aae9bdc560";
 export const RELEASE_VERSION = "2.5.8";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
@@ -148,14 +148,14 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "25ff6b1a34e7012d98868423da0d6c0025c04171f40870865585d646da01dabe",
+        "contract_sha256": "557a458ea1b658d995d22e3023b49739e6a074dbc8cf747237ae51aae9bdc560",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.8"
       }
     },
     "tools": {}
   },
-  "instructions": "Developer is local-first. Use discover_tools; search runner_memory. Open exact user_prompt/interaction_id/turn_id. close_repository releases. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files=Turn Artifacts: register it with manage_artifacts before Turn finalization with exact live lease/work_session/turn_id; not source/tests/config/migrations/cache/temp. Use local_url/online_url; HTML/static get_preview(path) after register. External hosting only if owner explicitly asks. staging only those Turn-owned document paths;verifying the tracking remote contains the commit; preserve local work and report the exact blocker.",
+  "instructions": "An active Developer Turn is a continuous working session. Use review.owner_input_requests for owner communication within that Turn, repeatedly as needed. Owner replies continue the same Turn. Continue independent work while waiting; wait only when the reply is the sole remaining dependency. Do not send a final answer or finalize merely to request input. Developer is local-first. Use discover_tools; search runner_memory. Open exact user_prompt/interaction_id/turn_id. close_repository releases. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files=Turn Artifacts: register it with manage_artifacts before Turn finalization with exact live lease/work_session/turn_id; not source/tests/config/migrations/cache/temp. Use local_url/online_url; HTML/static get_preview(path) after register. External hosting only if owner explicitly asks. staging only those Turn-owned document paths;verifying the tracking remote contains the commit; preserve local work and report the exact blocker.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
