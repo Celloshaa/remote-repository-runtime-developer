@@ -16,6 +16,8 @@ test('mobile PWA uses explicit PushManager subscription and persistent service-w
   const delivery = readFileSync('.github/workflows/developer-delivery.yml', 'utf8');
 
   assert.match(index, /rel="manifest" href="\/manifest\.webmanifest"/);
+  // The owner app is behind Access, including same-origin manifest requests.
+  assert.match(index, /rel="manifest"[^>]*crossorigin="use-credentials"/);
   assert.match(bootstrap, /serviceWorker\.register\('\/sw\.js'\)/);
   assert.equal(manifest.display, 'standalone');
   assert.equal(manifest.id, '/');
