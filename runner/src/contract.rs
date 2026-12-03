@@ -14081,7 +14081,7 @@ pub enum VersionResponseMcpRevision {
 pub enum VersionResponseReleaseVersion {
     #[default]
     #[serde(rename = "2.5.10")]
-    V259,
+    V2510,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
