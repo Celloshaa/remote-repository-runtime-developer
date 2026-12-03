@@ -5298,8 +5298,28 @@ for line in sys.stdin:
                     "slug":"fixture", "lease_owner":"fixture", "listen":"127.0.0.1:57123",
                     "public_origin":"https://example.test", "transport":"server"
                 })).unwrap()).unwrap();
+                let provider = root.join("files-fixture.py");
+                std::fs::write(&provider, r#"
+import json,sys
+for line in sys.stdin:
+    request=json.loads(line)
+    if 'id' not in request:
+        continue
+    if request['method']=='initialize':
+        result={'protocolVersion':request['params']['protocolVersion'],
+                'capabilities':{'tools':{}},'serverInfo':{'name':'files-fixture','version':'1'}}
+    elif request['method']=='tools/list':
+        result={'tools':[{'name':name,'description':'File fixture','inputSchema':{'type':'object'}}
+                         for name in ['view','text_editor','batch_edit','extract_lines']]}
+    else:
+        result={}
+    print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}),flush=True)
+"#).unwrap();
                 std::fs::write(root.join("runtime.json"), serde_json::to_vec(&json!({
-                    "servers":{}, "projects":{"Fixture":{"repository":repository}},
+                    "servers":{"octofs":{"command":"/usr/bin/python3", "args":[provider],
+                        "enabled":true, "lifecycle":"owner", "execution_binding":"host",
+                        "tools":["view","text_editor","batch_edit","extract_lines"]}},
+                    "projects":{"Fixture":{"repository":repository}},
                     "development_branches":{"Fixture":"main"}
                 })).unwrap()).unwrap();
                 crate::execution_target::InstanceSettings::default().save(&root).unwrap();
