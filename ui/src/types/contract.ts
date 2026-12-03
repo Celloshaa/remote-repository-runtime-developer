@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: f08b02fb2d5c213ca2f67542ae01c8fc2336f41fdfcf8329fd8759f3c2914977
+// sha256: 13f52bae84e7885fcfa44ed5f7d5c1bebf585e6ea9c96b83668e4e83c630c27a
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,14 +8,14 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "f08b02fb2d5c213ca2f67542ae01c8fc2336f41fdfcf8329fd8759f3c2914977";
-export const RELEASE_VERSION = "2.5.9";
+export const CONTRACT_SHA256 = "13f52bae84e7885fcfa44ed5f7d5c1bebf585e6ea9c96b83668e4e83c630c27a";
+export const RELEASE_VERSION = "2.5.10";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
 export const CONTRACT_HEADER = 'X-Developer-Contract-Sha256';
 export const SERVER_NAME = "repository-runtime";
 export const SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo";
-export const SERVER_INFO = {"name":"repository-runtime","version":"2.5.9"} as const;
+export const SERVER_INFO = {"name":"repository-runtime","version":"2.5.10"} as const;
 export const REQUEST_META_KEYS = ["io.modelcontextprotocol/protocolVersion","io.modelcontextprotocol/clientCapabilities"] as const;
 export const SLUG_PATTERN = "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$";
 export const RESULT_TYPE_COMPLETE = "complete";
@@ -138,7 +138,7 @@ export const SERVER_DISCOVER_RESULT = {
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "2.5.9"
+      "version": "2.5.10"
     }
   },
   "cacheScope": "private",
@@ -146,9 +146,9 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "f08b02fb2d5c213ca2f67542ae01c8fc2336f41fdfcf8329fd8759f3c2914977",
+        "contract_sha256": "13f52bae84e7885fcfa44ed5f7d5c1bebf585e6ea9c96b83668e4e83c630c27a",
         "mcp_revision": "2026-07-28",
-        "release_version": "2.5.9"
+        "release_version": "2.5.10"
       }
     },
     "tools": {}
@@ -5749,7 +5749,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "An active Developer Turn is a continuous working session. Keep it active while the task is in progress and communicate with the owner through Live Guidance. Do not send a final answer merely to request owner input. Finalize the current Developer Turn when work is complete, the owner stops it, or another terminal condition exists, before the final answer, recording outcome, final_summary, verification in review, handoff_delta and next_action. If this Turn owns unpublished source changes, source_commit_subject and source_commit_body must contain model-authored human commit prose; the backend appends Turn/Conversation/source-publication metadata, publishes only to the Project's canonical development branch, proves remote ancestry, and blocks terminalization on publication failure or ambiguous current-Turn ownership. An unchanged inherited dirty baseline requires no source publication and permits truthful finalization while preserving pre-existing changes. The repository lease stays available and the durable Conversation remains unchanged. Further work needs a new Turn via open_repository or open_ephemeral_workspace. Retry the same final state safely; conflicting finalization is rejected.",
+    "description": "An active Developer Turn is a continuous working session. Keep it active while the task is in progress and communicate with the owner through Live Guidance. Do not send a final answer merely to request owner input. Finalize the current Developer Turn when work is complete, the owner stops it, or another terminal condition exists, before the final answer, recording outcome, final_summary, verification in review, handoff_delta and next_action. If this Turn owns unpublished source changes, source_commit_subject and source_commit_body must contain model-authored human commit prose; the backend appends Turn/Conversation/source-publication metadata, publishes only to the Project's canonical development branch, proves remote ancestry, and fails closed for publication when ownership is ambiguous or publication fails. Record blocked/failed publication in final-state evidence and still finalize the Turn; preserve unpublished work. Use completed_open or failed when unpublished source prevents task success. An unchanged inherited dirty baseline requires no source publication and permits truthful finalization while preserving pre-existing changes. The repository lease stays available and the durable Conversation remains unchanged. Further work needs a new Turn via open_repository or open_ephemeral_workspace. Retry the same final state safely; conflicting finalization is rejected.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -6055,7 +6055,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Mandatory terminal repository-work step before the assistant sends its final user-visible response: finalize the current Turn and close only the referenced repository lease ownership. If this Turn owns unpublished source changes, source_commit_subject and source_commit_body must contain model-authored human commit prose; the backend appends Turn/Conversation/source-publication metadata, publishes only to the Project's canonical development branch, proves remote ancestry, and blocks terminalization on publication failure or ambiguous current-Turn ownership. An unchanged inherited dirty baseline requires no source publication and permits truthful finalization while preserving pre-existing changes. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. When outcome is omitted, successful close records the Turn as completed. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success when an explicit non-success outcome is supplied. Finalizes an unfinished Turn and releases its execution lease; an already finalized Turn remains unchanged. Omitting outcome releases unfinished work as interrupted, never as proven completion. Conversation identity persists.",
+    "description": "Mandatory terminal repository-work step before the assistant sends its final user-visible response: finalize the current Turn and close only the referenced repository lease ownership. If this Turn owns unpublished source changes, source_commit_subject and source_commit_body must contain model-authored human commit prose; the backend appends Turn/Conversation/source-publication metadata, publishes only to the Project's canonical development branch, proves remote ancestry, and fails closed for publication when ownership is ambiguous or publication fails. Record blocked/failed publication in final-state evidence and still finalize the Turn; preserve unpublished work. Use completed_open or failed when unpublished source prevents task success. An unchanged inherited dirty baseline requires no source publication and permits truthful finalization while preserving pre-existing changes. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. When outcome is omitted, successful close records the Turn as completed. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success when an explicit non-success outcome is supplied. Finalizes an unfinished Turn and releases its execution lease; an already finalized Turn remains unchanged. Omitting outcome releases unfinished work as interrupted, never as proven completion. Conversation identity persists.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -8832,7 +8832,7 @@ export interface OwnerCapabilityMutationResponse {
 
 export type VersionResponseMcpRevision = "2026-07-28";
 
-export type VersionResponseReleaseVersion = "2.5.9";
+export type VersionResponseReleaseVersion = "2.5.10";
 
 export interface VersionResponse {
   "contract_sha256": string;

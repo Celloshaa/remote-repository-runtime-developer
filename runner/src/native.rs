@@ -4368,9 +4368,10 @@ fn publish_turn_source(
         {
             return Ok(Some(json!({"publication":"skipped", "reason":"unchanged_inherited_worktree"})));
         }
-        anyhow::bail!(
-            "source publication ownership is ambiguous because this Turn did not start from a clean published baseline"
-        );
+        return Ok(Some(json!({
+            "publication": "blocked",
+            "reason": "ambiguous_inherited_dirty_baseline"
+        })));
     }
     let branch = canonical_source_publication_branch(runner, lease)?;
     let changed_paths =
@@ -4849,23 +4850,38 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
                 if let Ok(history) = repository_history(runner, &lease) {
                     let _ = record_publication_blocker(&history, &message);
                 }
-                return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+                let local_commit = commit_has_source_publication_trailers(
+                    runner, &lease.canonical_repository, &turn_id, &session.id,
+                )
+                .unwrap_or(false)
+                .then(|| git_text(&runner.config_dir, &lease.canonical_repository,
+                    &["rev-parse".to_owned(), "HEAD".to_owned()]).ok())
+                .flatten();
+                Some(json!({"publication":"failed", "reason":message, "local_commit":local_commit}))
             }
         }
     } else {
         None
     };
 
-    if matches!(status.as_str(), "completed" | "completed_open")
-        && source_publication.as_ref().and_then(|value| value["reason"].as_str()) != Some("unchanged_inherited_worktree")
-        && let Err(error) = publish_turn_documents(runner, &lease, &turn_id)
+    // Publication is fail-closed; semantic Turn termination is independent.
+    // Do not mutate documents after a blocked/failed source publication attempt.
+    let document_publication = if matches!(status.as_str(), "completed" | "completed_open")
+        && source_publication.as_ref().is_none_or(|value| value["publication"] == "source")
     {
-        let message = format!("Turn document publication failed: {error:#}");
-        if let Ok(history) = repository_history(runner, &lease) {
-            let _ = record_publication_blocker(&history, &message);
+        match publish_turn_documents(runner, &lease, &turn_id) {
+            Ok(commit) => commit.map(|commit| json!({"publication":"documents", "commit":commit})),
+            Err(error) => {
+                let message = format!("Turn document publication failed: {error:#}");
+                if let Ok(history) = repository_history(runner, &lease) {
+                    let _ = record_publication_blocker(&history, &message);
+                }
+                Some(json!({"publication":"failed", "reason":message}))
+            }
         }
-        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
-    }
+    } else {
+        None
+    };
 
     match repository_history(runner, &lease).and_then(|history| {
         let turn = history
@@ -4874,7 +4890,9 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
         if !finalize_only && input.outcome.is_none() && turn.completed_at.is_some() {
             return Ok(None);
         }
-        let state = input.final_summary.as_ref().map(|summary| {
+        let state = (input.final_summary.is_some()
+            || source_publication.is_some()
+            || document_publication.is_some()).then(|| {
             let previous = turn
                 .metadata
                 .as_ref()
@@ -4890,11 +4908,12 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
                     .unwrap_or_else(|_| json!({"unavailable":true}))
                 });
             json!({
-                "outcome":status,"summary":summary,"next_action":input.next_action,
+                "outcome":status,"summary":input.final_summary,"next_action":input.next_action,
                 "verification":input.review.as_ref().map(|review| &review.verification),
                 "git_before":turn.metadata.as_ref().and_then(|metadata| metadata.get("git_before")),
                 "git_after":git_after,
                 "source_publication":source_publication,
+                "document_publication":document_publication,
             })
         });
         history.finalize_model_turn(
@@ -5243,6 +5262,148 @@ for line in sys.stdin:
         assert_eq!(closed["structuredContent"]["closed"],true,"{closed}");
         assert!(runner.leases.get(token).is_none());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn publication_failure_does_not_prevent_turn_terminalization() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Exercise the real finalize/close boundary and real local Git remotes.
+        for operation in ["finalize_turn", CLOSE_REPOSITORY] {
+            for scenario in ["clean", "publish", "dirty_unchanged", "dirty_changed",
+                "dirty_cleaned", "push_failed", "ancestry_failed", "wrong_branch"] {
+                let root = std::env::temp_dir().join(format!("developer-publication-{}", Uuid::new_v4()));
+                let repository = root.join("repository");
+                let remote = root.join("origin.git");
+                std::fs::create_dir_all(&repository).unwrap();
+                let git = |args: &[&str]| {
+                    let output = publication_git_command(&root, &repository).unwrap()
+                        .args(args).output().unwrap();
+                    assert!(output.status.success(), "{scenario}: {}", String::from_utf8_lossy(&output.stderr));
+                    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+                };
+                git(&["init", "--quiet", "--initial-branch=main"]);
+                std::fs::write(repository.join("source.txt"), "baseline").unwrap();
+                git(&["add", "source.txt"]);
+                git(&["commit", "--quiet", "-m", "baseline"]);
+                let initial_head = git(&["rev-parse", "HEAD"]);
+                git(&["init", "--bare", "--quiet", remote.to_str().unwrap()]);
+                git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+                git(&["push", "--quiet", "-u", "origin", "main"]);
+                if scenario.starts_with("dirty_") {
+                    std::fs::write(repository.join("source.txt"), "inherited").unwrap();
+                }
+                std::fs::write(root.join("install.json"), serde_json::to_vec(&json!({
+                    "slug":"fixture", "lease_owner":"fixture", "listen":"127.0.0.1:57123",
+                    "public_origin":"https://example.test", "transport":"server"
+                })).unwrap()).unwrap();
+                std::fs::write(root.join("runtime.json"), serde_json::to_vec(&json!({
+                    "servers":{}, "projects":{"Fixture":{"repository":repository}},
+                    "development_branches":{"Fixture":"main"}
+                })).unwrap()).unwrap();
+                crate::execution_target::InstanceSettings::default().save(&root).unwrap();
+                let runner = Runner::load(root.clone()).unwrap();
+                let call = |name: &str, arguments: Value| ToolCall {
+                    name:name.into(), arguments:arguments.as_object().unwrap().clone(),
+                };
+                let opened = outcome_value(dispatch_native(&runner, &call(OPEN_REPOSITORY, json!({
+                    "repository":"Fixture", "user_prompt":"Exercise publication terminalization",
+                    "interaction_id":Uuid::new_v4().to_string()
+                })), Some("fixture"), false, &CancellationToken::new()).await.unwrap());
+                assert_ne!(opened["isError"], true, "{scenario}: {opened}");
+                let opened = &opened["structuredContent"];
+                let token = opened["lease"].as_str().unwrap();
+                let turn_id = opened["turn_id"].as_str().unwrap();
+                let lease = runner.leases.get(token).unwrap();
+                let session = resolve_work_session(&lease, opened["work_session"].as_str()).unwrap();
+                let history = repository_history(&runner, &lease).unwrap();
+                match scenario {
+                    "dirty_changed" | "publish" | "push_failed" | "ancestry_failed" => {
+                        std::fs::write(repository.join("source.txt"), "Turn change").unwrap();
+                    }
+                    "dirty_cleaned" => { git(&["restore", "source.txt"]); }
+                    "wrong_branch" => { git(&["checkout", "-b", "other"]); }
+                    _ => {}
+                }
+                if matches!(scenario, "push_failed" | "ancestry_failed") {
+                    let (name, script) = if scenario == "push_failed" {
+                        ("pre-receive", "#!/bin/sh\nexit 1\n".to_owned())
+                    } else {
+                        // Push succeeds, but the canonical remote no longer contains our commit.
+                        ("post-receive", format!("#!/bin/sh\ngit update-ref refs/heads/main {initial_head}\n"))
+                    };
+                    let hook = remote.join("hooks").join(name);
+                    std::fs::write(&hook, script).unwrap();
+                    std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+                }
+                let preserved = dirty_worktree_fingerprint(&root, &repository).unwrap();
+                let mut args = json!({
+                    "lease":token, "turn_id":turn_id, "work_session":session.id,
+                    "handoff_delta":{}, "next_action":"Inspect recorded publication evidence",
+                    "outcome":"completed_open", "final_summary":"Work finished; publication evidence retained",
+                    "source_commit_subject":"Fix fixture source", "source_commit_body":"Exercise safe automatic publication."
+                });
+                if let Some(event) = history.latest_log_item_id(turn_id).unwrap() {
+                    args["review_of"] = json!(event);
+                    args["review"] = json!({"finding":"", "decision":"", "milestone":"",
+                        "verification":"Local Git fixture", "blocker":"", "continuation":"",
+                        "handoff_update":"unchanged", "turn_finalization":"close", "runner_memory":"none"});
+                }
+                let result = outcome_value(dispatch_native(&runner, &call(operation, args),
+                    Some("fixture"), false, &CancellationToken::new()).await.unwrap());
+                assert_eq!(result["structuredContent"]["closed"], true, "{operation}/{scenario}: {result}");
+                let turn = history.turn(&session.id, turn_id).unwrap().unwrap();
+                assert_eq!(turn.status, "completed_open", "{operation}/{scenario}");
+                assert!(turn.completed_at.is_some());
+                let metadata = turn.metadata.unwrap();
+                let state = &metadata["final_state"];
+                assert!(state["git_before"].is_object());
+                assert!(state["git_after"].is_object());
+                let publication = &state["source_publication"];
+                match scenario {
+                    "clean" => assert!(publication.is_null()),
+                    "publish" => {
+                        assert_eq!(publication["publication"], "source");
+                        assert_eq!(publication["remote_verified"], true);
+                        assert_ne!(git(&["rev-parse", "HEAD"]), initial_head);
+                    }
+                    "dirty_unchanged" => assert_eq!(publication["reason"], "unchanged_inherited_worktree"),
+                    "dirty_changed" | "dirty_cleaned" => {
+                        assert_eq!(publication["publication"], "blocked");
+                        assert_eq!(publication["reason"], "ambiguous_inherited_dirty_baseline");
+                    }
+                    "push_failed" | "ancestry_failed" | "wrong_branch" => {
+                        assert_eq!(publication["publication"], "failed");
+                        let reason = publication["reason"].as_str().unwrap();
+                        assert!(reason.contains(match scenario {
+                            "push_failed" => "source publication push failed",
+                            "ancestry_failed" => "does not contain source publication commit",
+                            _ => "configured for development branch",
+                        }), "{reason}");
+                        if scenario != "wrong_branch" {
+                            assert_eq!(publication["local_commit"], git(&["rev-parse", "HEAD"]));
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                if !matches!(scenario, "publish" | "push_failed" | "ancestry_failed") {
+                    assert_eq!(git(&["rev-parse", "HEAD"]), initial_head);
+                    assert_eq!(dirty_worktree_fingerprint(&root, &repository).unwrap(), preserved);
+                }
+                assert_eq!(runner.leases.get(token).is_none(), operation == CLOSE_REPOSITORY);
+                if operation == "finalize_turn" {
+                    let closed = outcome_value(dispatch_native(&runner, &call(CLOSE_REPOSITORY, json!({
+                        "lease":token, "turn_id":turn_id, "work_session":session.id,
+                        "handoff_delta":{}, "next_action":"Finished"
+                    })), Some("fixture"), false, &CancellationToken::new()).await.unwrap());
+                    assert_eq!(closed["structuredContent"]["closed"], true, "{closed}");
+                    assert!(runner.leases.get(token).is_none());
+                }
+                drop(runner);
+                std::fs::remove_dir_all(root).unwrap();
+            }
+        }
     }
 
     #[test]
