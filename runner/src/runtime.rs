@@ -943,6 +943,8 @@ async fn create_browser_proxy_context(
     policy: crate::network::BrowserProxyPolicy,
     background: bool,
     persistent: bool,
+    repository: &Path,
+    project: Option<&str>,
 ) -> Result<(BrowserProxyContext, String)> {
     let mut socket = browser_cdp_connect().await?;
     let browser_context_id = if persistent {
@@ -988,7 +990,7 @@ async fn create_browser_proxy_context(
         .to_owned();
 
     #[cfg(target_os = "linux")]
-    crate::linux_browser::claim(&target_id, &active_work_session_id(), &self.repository, self.project.as_deref()).await?;
+    crate::linux_browser::claim(&target_id, &active_work_session_id(), repository, project).await?;
 
     let auth_cancel = if let (Some(username), Some(password)) = (policy.username, policy.password) {
         let attached = browser_cdp_call(
@@ -1551,7 +1553,13 @@ impl Runtime {
                 password: None,
             }
         };
-        let (context, marker) = match create_browser_proxy_context(policy, background, persistent)
+        let (context, marker) = match create_browser_proxy_context(
+            policy,
+            background,
+            persistent,
+            &self.repository,
+            self.project.as_deref(),
+        )
             .await
         {
             Ok(created) => created,
