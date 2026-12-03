@@ -4610,7 +4610,7 @@ for line in sys.stdin:
                     crate::repository_policy::write(&repository, policy).unwrap();
                     let refreshed = outcome_value(dispatch_native(&runner, &call(OPEN_REPOSITORY, json!({
                         "repository":"Fixture", "user_prompt":"Exercise repository policy and semantic finalization",
-                        "interaction_id":interaction
+                        "interaction_id":interaction, "conversation_id":session.id
                     })), Some("fixture"), false, &CancellationToken::new()).await.unwrap());
                     assert_ne!(refreshed["isError"], true, "{refreshed}");
                     let instructions = refreshed["structuredContent"]["instructions"].as_str().unwrap();
@@ -4624,7 +4624,7 @@ for line in sys.stdin:
                 std::fs::write(repository.join(crate::repository_policy::PATH), [0xff]).unwrap();
                 let invalid = outcome_value(dispatch_native(&runner, &call(OPEN_REPOSITORY, json!({
                     "repository":"Fixture", "user_prompt":"Exercise repository policy and semantic finalization",
-                    "interaction_id":interaction
+                    "interaction_id":interaction, "conversation_id":session.id
                 })), Some("fixture"), false, &CancellationToken::new()).await.unwrap());
                 assert_eq!(invalid["isError"], true);
                 assert!(invalid.to_string().contains("UTF-8"));
