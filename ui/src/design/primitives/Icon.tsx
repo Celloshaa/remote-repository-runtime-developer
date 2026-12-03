@@ -3,6 +3,7 @@ import type { JSX } from 'solid-js';
 export type IconName =
   | 'home'
   | 'repositories'
+  | 'browser'
   | 'capabilities'
   | 'learnings'
   | 'connection'
@@ -22,6 +23,8 @@ export function Icon(props: { name: IconName; size?: number; class?: string }): 
         return <><path d="M3.5 10.25 12 3.5l8.5 6.75"/><path d="M5.5 9.25V20h13V9.25"/><path d="M9.5 20v-6h5v6"/></>;
       case 'repositories':
         return <><path d="M4 5.5h6l2 2h8v11H4z"/><path d="M4 7.5V4h6l2 2"/></>;
+      case 'browser':
+        return <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 8h18"/><path d="M7 6h.01M10 6h.01"/></>;
       case 'capabilities':
         return <><rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="1.5"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><path d="M17 14v6M14 17h6"/></>;
       case 'learnings':

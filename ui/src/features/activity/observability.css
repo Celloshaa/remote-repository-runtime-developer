@@ -153,15 +153,17 @@
 .console-oracle .artifact .state{margin-left:auto;color:var(--oracle-green);font:9px var(--oracle-mono)}
 .console-oracle .turnfoot{display:flex;justify-content:space-between;padding:8px 13px;border-top:1px solid var(--oracle-line);color:var(--oracle-faint);font:9px var(--oracle-mono)}
 .console-oracle .bottom{display:flex;justify-content:center;margin-top:13px}
-.console-oracle .console-history-actions{margin-top:12px;padding-top:10px;border-top:1px solid var(--oracle-line)}
-.console-oracle .console-history-actions summary{width:max-content;cursor:pointer;color:var(--oracle-faint);font:700 9px var(--oracle-mono)}
-.console-oracle .console-history-actions__body{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:8px;padding:10px 12px;border:1px solid var(--oracle-line);border-radius:8px;background:var(--rr-surface-raised)}
+.console-oracle .console-history-actions{position:relative}
+.console-oracle .console-history-actions summary{box-sizing:border-box;display:inline-flex;align-items:center;min-height:32px;width:max-content;cursor:pointer;color:var(--oracle-muted);font:700 9px var(--oracle-mono);list-style:none;border:1px solid var(--oracle-line2);border-radius:6px;background:var(--rr-surface);padding:6px 9px}
+.console-oracle .console-history-actions summary::-webkit-details-marker{display:none}
+.console-oracle .console-history-actions__body{position:absolute;right:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:12px;width:min(360px,calc(100vw - 32px));margin-top:6px;padding:10px 12px;border:1px solid var(--oracle-line);border-radius:8px;background:var(--rr-surface-raised);box-shadow:0 10px 28px color-mix(in srgb,var(--rr-bg) 35%,transparent)}
 .console-oracle .console-history-actions__body>div{display:grid;gap:3px;min-width:0}
 .console-oracle .console-history-actions__body strong{font-size:11px}
-.console-oracle .console-history-actions__body small,.console-oracle .console-history-actions>small{color:var(--oracle-faint);font:9px/1.45 var(--oracle-mono)}
+.console-oracle .console-history-actions__body small{color:var(--oracle-faint);font:9px/1.45 var(--oracle-mono)}
 .console-oracle .livepill{display:inline-flex;align-items:center;gap:5px;min-width:max-content;background:color-mix(in srgb,var(--rr-ok) 8%,transparent)}
+.console-oracle .livepill[data-connection=idle]{color:var(--rr-warn);border-color:color-mix(in srgb,var(--rr-warn) 45%,var(--rr-border));background:color-mix(in srgb,var(--rr-warn) 8%,transparent)}
 .console-oracle .live-spinner{width:7px;height:7px;border:2px solid color-mix(in srgb,var(--rr-ok) 28%,transparent);border-top-color:var(--rr-ok);border-radius:50%;animation:console-live-spin .8s linear infinite}
-.console-oracle .livepill[data-connection=idle] .live-spinner{border:0;background:var(--rr-ok);animation:console-live-pulse 1.6s ease-in-out infinite}
+.console-oracle .livepill[data-connection=idle] .live-spinner{border:0;background:var(--rr-warn);animation:none}
 .console-oracle .latestbar{position:sticky;top:0;z-index:12;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 10px;border-bottom:1px solid var(--rr-border);background:color-mix(in srgb,var(--rr-surface) 96%,var(--rr-bg));box-shadow:0 4px 14px color-mix(in srgb,var(--rr-bg) 28%,transparent)}
 .console-oracle .showlatest{border:1px solid var(--rr-border-strong);border-radius:999px;background:var(--rr-surface-raised);color:var(--rr-text-dim);padding:5px 10px;font:700 9px var(--oracle-mono);cursor:pointer}
 .console-oracle .showlatest:hover{background:var(--rr-surface-hover);color:var(--rr-text)}
@@ -196,7 +198,9 @@
   .console-oracle .logwindow{height:62vh}
   .console-oracle .turnfoot{gap:8px;align-items:flex-start}
   .console-oracle .turnfoot-actions{flex-wrap:wrap;justify-content:flex-end}
-  .console-oracle .console-history-actions__body{align-items:stretch;flex-direction:column}
+  .console-oracle .console-history-actions{width:100%}
+  .console-oracle .console-history-actions summary{justify-content:center;min-height:44px;width:100%}
+  .console-oracle .console-history-actions__body{position:static;align-items:stretch;flex-direction:column;width:auto}
   .console-oracle .console-history-actions .danger-action{min-height:44px;width:100%}
 }
 .handoff-summary--current{gap:1.15rem}

@@ -6,6 +6,7 @@ import { OperationalStatus } from './OperationalStatus';
 
 const DEVELOPER_NAVIGATION: Array<{ id: string; label: string; icon: IconName }> = [
   { id: 'capabilities', label: 'Tools', icon: 'capabilities' },
+  { id: 'browser', label: 'Browser', icon: 'browser' },
   { id: 'memory', label: 'Runner Memory', icon: 'learnings' },
 ];
 

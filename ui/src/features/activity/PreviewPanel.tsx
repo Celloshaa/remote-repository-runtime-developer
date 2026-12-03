@@ -2,9 +2,8 @@ import {For, Show, createEffect, createMemo, createSignal, onCleanup} from 'soli
 import type {AppStore} from '../../app/store';
 import {managedPath} from '../../app/environment';
 import {artifactContentUrl} from '../../api/artifacts';
+import {closeBrowserTab, readPreviews, setPreviewOpen, type Preview} from '../../api/previews';
 import './guidance-preview.css';
-
-interface Preview {id:string;kind:'browser'|'local_app';public_url:string;local_url:string;title:string;job:string;target_id?:string;state:'open'|'closed'}
 interface Output {artifact_id:string;turn_id:string;conversation_id:string;created_at:number;label:string;uri:string;stale:boolean;source_turn_deleted:boolean;source_turn_title?:string;local_path?:string;local_url?:string;online_url?:string;content_available?:boolean}
 interface OutputPage {items:Output[];has_more:boolean;next_cursor?:string}
 export function outputKind(item: Pick<Output,'label'|'local_path'|'uri'>): 'images'|'documents'|'other' {
@@ -56,14 +55,12 @@ export function PreviewPanel(props:{store:AppStore;project:string}) {
     if(!machine)return;
     void (async()=>{
       try {
-        const [response,page]=await Promise.all([
-          fetch(`${managedPath(machine)}/previews?project=${encodeURIComponent(project)}`,{credentials:'same-origin',cache:'no-store',signal:controller.signal}),
+        const [previewItems,page]=await Promise.all([
+          readPreviews(machine,project,controller.signal),
           readOutputs(machine,project,undefined,controller.signal),
         ]);
-        if(!response.ok && response.status!==409 && response.status!==404)throw new Error('Previews could not be loaded.');
-        const value=response.ok?await response.json() as {previews?:Preview[]}:{previews:[]};
         if(current!==generation)return;
-        const items=(value.previews??[]).filter(item=>/^[a-f0-9]{32}$/.test(item.id)&&['browser','local_app'].includes(item.kind)&&validPublicPreview(item));
+        const items=previewItems.filter(item=>/^[a-f0-9]{32}$/.test(item.id)&&['browser','local_app'].includes(item.kind)&&validPublicPreview(item));
         setPreviews(items);
         // Refresh loaded output pages too, so a removal/stale update cannot leave old cards behind.
         const all=[...page.items];let next=page.next_cursor;
@@ -88,14 +85,25 @@ export function PreviewPanel(props:{store:AppStore;project:string}) {
     const machine=props.store.state.selectedRunner;if(!machine||changing())return;
     const key=identity;setChanging(preview.id);setError(null);
     try {
-      const response=await fetch(`${managedPath(machine)}/previews/${preview.id}/${open?'open':'close'}`,{method:'POST',credentials:'same-origin'});
-      if(response.status===404){if(key===identity)setPreviews(items=>items.filter(item=>item.id!==preview.id));throw new Error('Preview is no longer available.');}
-      if(!response.ok)throw new Error(`Preview could not be ${open?'reopened':'closed'}.`);
-      const value=await response.json() as {id:string;state:'open'|'closed'};
+      const value=await setPreviewOpen(machine,preview.id,open);
       if(value.id!==preview.id||!['open','closed'].includes(value.state))throw new Error('Invalid preview lifecycle response.');
       if(key===identity)setPreviews(items=>items.map(item=>item.id===preview.id?{...item,state:value.state}:item));
       if(key===identity)props.store.repositoryChanged();
-    }catch(cause){setError(cause instanceof Error?cause.message:'Preview action failed.');}finally{setChanging(null);}
+    }catch(cause){
+      if(cause instanceof Error&&cause.message==='Preview is no longer available.'&&key===identity)setPreviews(items=>items.filter(item=>item.id!==preview.id));
+      setError(cause instanceof Error?cause.message:'Preview action failed.');
+    }finally{setChanging(null);}
+  }
+  async function closeTab(preview:Preview) {
+    const machine=props.store.state.selectedRunner;if(!machine||changing()||preview.kind!=='browser')return;
+    const key=identity;setChanging(preview.id);setError(null);
+    try {
+      await closeBrowserTab(machine,preview.id);
+      if(key===identity){setPreviews(items=>items.filter(item=>item.id!==preview.id));props.store.repositoryChanged();}
+    }catch(cause){
+      if(cause instanceof Error&&cause.message==='Browser tab is no longer available.'&&key===identity)setPreviews(items=>items.filter(item=>item.id!==preview.id));
+      setError(cause instanceof Error?cause.message:'Browser tab could not be closed.');
+    }finally{setChanging(null);}
   }
   async function remove(item:Output) {
     const machine=props.store.state.selectedRunner;
@@ -132,9 +140,16 @@ export function PreviewPanel(props:{store:AppStore;project:string}) {
           <Show when={item.kind==='local_app'&&item.local_url}>
             <button class="output-action" type="button" onClick={()=>void copy(item.local_url)}>{copyLabel(item.local_url,'Copy local URL')}</button>
           </Show>
-          <button class="output-action" classList={{'output-primary':item.state==='closed'}} type="button" disabled={changing()!==null} onClick={()=>void setPreviewState(item,item.state==='closed')}>
-            {item.state==='open'?'Close preview':'Reopen preview'}
-          </button>
+          <Show when={item.kind==='browser'} fallback={
+            <button class="output-action" classList={{'output-primary':item.state==='closed'}} type="button" disabled={changing()!==null} onClick={()=>void setPreviewState(item,item.state==='closed')}>
+              {item.state==='open'?'Close preview':'Reopen preview'}
+            </button>
+          }>
+            <Show when={item.state==='closed'}>
+              <button class="output-action" type="button" disabled={changing()!==null} onClick={()=>void setPreviewState(item,true)}>Reopen preview</button>
+            </Show>
+            <button class="output-action output-remove" type="button" disabled={changing()!==null} onClick={()=>void closeTab(item)}>Close tab</button>
+          </Show>
         </div>
       </article>;
     }}</For></div>
