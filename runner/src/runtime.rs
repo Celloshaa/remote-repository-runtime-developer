@@ -4952,12 +4952,14 @@ Start-Sleep -Seconds 600
         assert!(!managed_description.contains("immediate running result"));
 
         let instructions = crate::core::server_instructions();
-        assert!(instructions.starts_with("Developer is "));
+        assert!(instructions.starts_with("An active Developer Turn is a continuous working session."));
+        assert!(instructions.contains("Developer is local-first."));
         assert!(instructions.contains("Runner-local long work MUST use manage_execution"));
         assert!(instructions.contains("GitHub MCP/Actions, never manage_execution"));
         assert!(instructions.contains("Use discover_tools"));
         assert!(instructions.contains("Browser is Developer-owned"));
-        assert!(instructions.chars().count() <= 750);
+        // Includes the live-Turn contract while keeping bootstrap context compact.
+        assert!(instructions.chars().count() <= 1100);
     }
 
     #[test]
