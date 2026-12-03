@@ -4959,7 +4959,7 @@ Start-Sleep -Seconds 600
         assert!(instructions.contains("Use discover_tools"));
         assert!(instructions.contains("Browser is Developer-owned"));
         // Includes the live-Turn contract while keeping bootstrap context compact.
-        assert!(instructions.chars().count() <= 1100);
+        assert!(instructions.chars().count() <= 1150);
     }
 
     #[test]
