@@ -26,11 +26,27 @@ on:
           - linux-updater
           - runner
           - ingress-ui
+          - push-live
       runner_test_filter:
         description: Optional cargo test name/substring; valid only with verify_scope=runner
         required: false
         type: string
         default: ""
+      verified_run_id:
+        description: Exact successful verify-full workflow run required by build mode
+        required: false
+        type: string
+        default: ""
+      push_acceptance_origin:
+        description: Public Developer origin used by the hosted Push ingress acceptance
+        required: false
+        type: string
+        default: https://developer.7x0.ir
+      push_acceptance_runner:
+        description: Registered Server Runner slug used by the hosted Push ingress acceptance
+        required: false
+        type: string
+        default: developer
       artifact_transport:
         description: Canonical package publication transport; release-asset avoids Actions artifact storage
         required: false
@@ -74,6 +90,19 @@ on:
         required: false
         type: string
         default: ""
+      verified_run_id:
+        description: Exact successful verify-full workflow run required by build mode
+        required: false
+        type: string
+        default: ""
+      push_acceptance_origin:
+        required: false
+        type: string
+        default: https://developer.7x0.ir
+      push_acceptance_runner:
+        required: false
+        type: string
+        default: developer
       artifact_transport:
         required: false
         type: string
@@ -104,6 +133,9 @@ env:
   DEVELOPER_SOURCE_SHA: ${{ inputs.source_sha }}
   VERIFY_SCOPE: ${{ inputs.verify_scope }}
   RUNNER_TEST_FILTER: ${{ inputs.runner_test_filter }}
+  VERIFIED_RUN_ID: ${{ inputs.verified_run_id }}
+  PUSH_ACCEPTANCE_ORIGIN: ${{ inputs.push_acceptance_origin }}
+  PUSH_ACCEPTANCE_RUNNER: ${{ inputs.push_acceptance_runner }}
   ARTIFACT_TRANSPORT: ${{ inputs.artifact_transport || 'actions' }}
 
 jobs:
@@ -126,6 +158,7 @@ jobs:
           SOURCE_SHA: ${{ inputs.source_sha }}
           VERIFY_SCOPE: ${{ inputs.verify_scope }}
           RUNNER_TEST_FILTER: ${{ inputs.runner_test_filter }}
+          VERIFIED_RUN_ID: ${{ inputs.verified_run_id }}
         run: |
           case "$MODE" in
             verify|build) ;;
@@ -134,7 +167,7 @@ jobs:
           case "$ARTIFACT_TRANSPORT" in actions|release-asset) ;; *) exit 2 ;; esac
           if [ "$MODE" = verify ]; then
             case "$VERIFY_SCOPE" in
-              full|generated|linux-updater|runner|ingress-ui) ;;
+              full|generated|linux-updater|runner|ingress-ui|push-live) ;;
               *) echo "Unsupported verify scope: $VERIFY_SCOPE" >&2; exit 2 ;;
             esac
             if [ -n "$RUNNER_TEST_FILTER" ] && [ "$VERIFY_SCOPE" != runner ]; then
@@ -144,6 +177,12 @@ jobs:
           elif [ "$VERIFY_SCOPE" != full ] || [ -n "$RUNNER_TEST_FILTER" ]; then
             echo "verify_scope/runner_test_filter apply only to verify mode" >&2
             exit 2
+          fi
+          if [ "$MODE" = build ]; then
+            printf '%s' "$VERIFIED_RUN_ID" | grep -Eq '^[0-9]+$' || {
+              echo "verified_run_id is required for build mode" >&2
+              exit 2
+            }
           fi
           printf '%s' "$SOURCE_SHA" | grep -Eq '^[0-9a-fA-F]{40}$'
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
@@ -172,35 +211,36 @@ jobs:
         if: ${{ inputs.mode == 'build' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          VERIFIED_RUN_ID: ${{ inputs.verified_run_id }}
         run: |
           python3 - <<'PY'
           import json, os, subprocess
           repo = os.environ["GITHUB_REPOSITORY"]
           sha = os.environ["DEVELOPER_SOURCE_SHA"].lower()
-          current = os.environ["GITHUB_RUN_ID"]
-          raw = subprocess.check_output([
-              "gh", "api", "--method", "GET", f"repos/{repo}/actions/runs",
-              "-f", f"head_sha={sha}", "-f", "per_page=100",
-          ], text=True)
-          verified_run = None
-          for run in json.loads(raw).get("workflow_runs", []):
-              if run.get("head_sha") != sha or str(run.get("id")) == current or run.get("path") not in {
+          verified_run = os.environ["VERIFIED_RUN_ID"].strip()
+          run = json.loads(subprocess.check_output([
+              "gh", "api", f"repos/{repo}/actions/runs/{verified_run}"
+          ], text=True))
+          if (
+              str(run.get("id")) != verified_run
+              or str(run.get("head_sha", "")).lower() != sha
+              or run.get("path") not in {
                   ".github/workflows/developer-delivery.yml",
                   ".github/workflows/linux.yml",
-              }:
-                  continue
-              jobs = json.loads(subprocess.check_output([
-                  "gh", "api", f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100"
-              ], text=True)).get("jobs", [])
-              if any(
-                  job.get("conclusion") == "success"
-                  and str(job.get("name", "")).split("/")[-1].strip() == "verify-full"
-                  for job in jobs
-              ):
-                  verified_run = str(run["id"])
-                  break
-          if not verified_run:
-              raise SystemExit("No successful canonical verify run exists for this exact source SHA")
+              }
+              or run.get("status") != "completed"
+              or run.get("conclusion") != "success"
+          ):
+              raise SystemExit("verified_run_id is not a successful canonical run for this exact source SHA")
+          jobs = json.loads(subprocess.check_output([
+              "gh", "api", f"repos/{repo}/actions/runs/{verified_run}/jobs?per_page=100"
+          ], text=True)).get("jobs", [])
+          if not any(
+              job.get("conclusion") == "success"
+              and str(job.get("name", "")).split("/")[-1].strip() == "verify-full"
+              for job in jobs
+          ):
+              raise SystemExit("verified_run_id does not contain a successful verify-full job")
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as out:
               out.write(f"DEVELOPER_VERIFIED_RUN_ID={verified_run}\n")
           print(f"verified_run_id={verified_run}")
@@ -307,7 +347,7 @@ jobs:
           test -x "$python312"
           "$python312" runner/tests/fixtures/native_mcp_inspector.py target/debug/repository-runner
 
-      - name: Verify ingress and UI
+      - name: Verify ingress, UI, PWA and Push
         if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'ingress-ui') }}
         run: |
           corepack pnpm --filter repository-runtime-edge exec tsc --noEmit
@@ -316,6 +356,7 @@ jobs:
           node --test ui/tests/activity-contract.test.ts ui/tests/workspace-handoff.test.ts ui/tests/guidance-preview.test.ts ui/tests/pwa-push.test.ts
           corepack pnpm --filter repository-runtime-edge exec esbuild \
             tests/shared-connector.test.ts \
+            tests/browser-entry.test.ts \
             tests/preview.test.ts \
             tests/history-live-boundary.test.ts \
             tests/server-entry.test.ts \
@@ -328,6 +369,7 @@ jobs:
             --alias:cloudflare:workers=./tests/cloudflare-workers.stub.ts
           node --test \
             edge/dist/transport-tests/shared-connector.test.js \
+            edge/dist/transport-tests/browser-entry.test.js \
             edge/dist/transport-tests/preview.test.js \
             edge/dist/transport-tests/history-live-boundary.test.js \
             edge/dist/transport-tests/server-entry.test.js \
@@ -337,6 +379,49 @@ jobs:
             edge/dist/transport-tests/push-boundary.test.js
           node --test --test-name-pattern='control catalog does not duplicate' \
             edge/dist/transport-tests/mcp-protocol.test.js
+
+      - name: Verify live Push ingress boundary
+        if: ${{ inputs.mode == 'verify' && inputs.verify_scope == 'push-live' }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          origin = os.environ.get("PUSH_ACCEPTANCE_ORIGIN", "").rstrip("/")
+          runner = os.environ.get("PUSH_ACCEPTANCE_RUNNER", "")
+          if not origin.startswith("https://") or not runner:
+              raise SystemExit("Hosted Push acceptance target is unavailable")
+          url = f"{origin}/r/{runner}/push/event"
+          request = urllib.request.Request(
+              url,
+              data=b"{}",
+              method="POST",
+              headers={
+                  "Content-Type": "application/json",
+                  "X-Developer-Transport-Token": "github-hosted-intentionally-invalid",
+              },
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=15) as response:
+                  status = response.status
+                  body = response.read()
+          except urllib.error.HTTPError as error:
+              status = error.code
+              body = error.read()
+          try:
+              payload = json.loads(body.decode("utf-8"))
+          except Exception:
+              payload = {}
+
+          if status != 403 or payload.get("error") != "Forbidden":
+              raise SystemExit(
+                  "Push ingress did not reach Worker transport-token validation "
+                  f"(status={status}, error={payload.get('error')!r})"
+              )
+          print("live_push_ingress_boundary=ok")
+          PY
 
       - name: Build canonical online surface
         if: ${{ inputs.mode == 'build' }}

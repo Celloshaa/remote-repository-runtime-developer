@@ -65,6 +65,8 @@ test('repository observability exposes Console v4 and one current Handoff withou
   assert.match(navigationSource, /aria-label="Settings"/);
   assert.match(navigationSource, /navigate\('console', repository/);
   assert.doesNotMatch(navigationSource, /navigate\('activity', repository/);
+  assert.match(appSource, /if \(open && !wasOpen\) \{/);
+  assert.match(appSource, /else if \(!open && wasOpen\) \{/);
 
   const handoff = readFileSync('ui/src/features/activity/HandoffPanel.tsx', 'utf8');
   assert.match(handoff, /Current repository state/);

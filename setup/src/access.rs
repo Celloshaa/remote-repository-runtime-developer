@@ -1,5 +1,5 @@
 //! Setup Phase 4 steps 1, 2 and 7–10: Zero Trust organization, the Cloudflare identity
-//! provider, the interactive public application, its machine-only path exception, and the Runner application.
+//! provider, the interactive public application, its exact machine-authenticated path exceptions, and the Runner application.
 //!
 //! Every step is discover → validate → ensure → verify: an existing matching resource is
 //! reused and unrelated organization settings, applications or policies are never
@@ -423,19 +423,19 @@ fn machine_application_domain(public_hostname: &str, slug: &str) -> String {
     format!("{public_hostname}/r/{slug}/connection-machine")
 }
 
-fn push_application_domain(public_hostname: &str, slug: &str) -> String {
+fn push_event_application_domain(public_hostname: &str, slug: &str) -> String {
     format!("{public_hostname}/r/{slug}/push/event")
 }
 
-async fn ensure_machine_bypass_policy(
+async fn ensure_machine_credential_bypass_policy(
     api: &Cloudflare,
     account_id: &str,
-    machine: &Application,
+    application: &Application,
 ) -> Result<()> {
     ensure_policy(
         api,
         account_id,
-        machine,
+        application,
         "Developer machine credential",
         "bypass",
         json!([{ "everyone": {} }]),
@@ -511,9 +511,12 @@ pub async fn ensure(api: &Cloudflare, account_id: &str, plan: &Plan) -> Result<A
         },
     )
     .await?;
-    ensure_machine_bypass_policy(api, account_id, &machine).await?;
+    ensure_machine_credential_bypass_policy(api, account_id, &machine).await?;
 
-    let push_domain = push_application_domain(public_hostname, &plan.slug);
+    // Runner semantic Push is authenticated with the installed server-channel credential.
+    // Give only this exact internal event path its own Access application so the public owner
+    // Access policy cannot challenge it before the Worker verifies X-Developer-Transport-Token.
+    let push_domain = push_event_application_domain(public_hostname, &plan.slug);
     let push = ensure_application(
         api,
         account_id,
@@ -527,7 +530,7 @@ pub async fn ensure(api: &Cloudflare, account_id: &str, plan: &Plan) -> Result<A
         },
     )
     .await?;
-    ensure_machine_bypass_policy(api, account_id, &push).await?;
+    ensure_machine_credential_bypass_policy(api, account_id, &push).await?;
 
     let runner = ensure_application(
         api,
@@ -559,13 +562,13 @@ pub async fn ensure(api: &Cloudflare, account_id: &str, plan: &Plan) -> Result<A
 mod oauth_tests {
 
     #[test]
-    fn machine_channels_are_scoped_to_exact_paths() {
+    fn machine_authenticated_applications_are_scoped_to_exact_paths() {
         assert_eq!(
             machine_application_domain("developer.example.test", "desktop"),
             "developer.example.test/r/desktop/connection-machine"
         );
         assert_eq!(
-            push_application_domain("developer.example.test", "desktop"),
+            push_event_application_domain("developer.example.test", "desktop"),
             "developer.example.test/r/desktop/push/event"
         );
     }

@@ -83,30 +83,40 @@ test('Runner push event reuses server channel auth, sends real Web Push payload 
     return new Response(null, { status: 201 });
   });
 
-  const event = {
-    event_id: 'turn-started:conversation:turn',
-    kind: 'turn.started',
+  const events = [
+    { event_id: 'turn-started:conversation:turn', kind: 'turn.started' },
+    { event_id: 'turn-completed:conversation:turn', kind: 'turn.completed' },
+    { event_id: 'needs-owner:conversation:turn:1', kind: 'owner.input_required' },
+    { event_id: 'model-responded:conversation:turn:1', kind: 'model.responded' },
+  ].map(event => ({
+    ...event,
     project: 'developer',
     conversation_id: 'conversation',
     turn_id: 'turn',
-  };
-  const waits: Promise<unknown>[] = [];
-  const context = { waitUntil(promise: Promise<unknown>) { waits.push(promise); } };
-  const request = () => new Request('https://developer.example.test/r/developer/push/event', {
-    method: 'POST',
-    headers: { 'X-Developer-Transport-Token': 'server-channel-token' },
-    body: JSON.stringify(event),
-  });
-  const accepted = await routeRunnerPushEvent(request(), env, 'developer', context);
-  assert.equal(accepted.status, 202);
-  assert.deepEqual(await accepted.json(), { accepted: true, duplicate: false });
-  await Promise.all(waits);
-  assert.equal(sends, 1);
+  }));
 
-  const duplicate = await routeRunnerPushEvent(request(), env, 'developer', context);
+  const deliver = async (event: (typeof events)[number]) => {
+    const waits: Promise<unknown>[] = [];
+    const accepted = await routeRunnerPushEvent(new Request('https://developer.example.test/r/developer/push/event', {
+      method: 'POST',
+      headers: { 'X-Developer-Transport-Token': 'server-channel-token' },
+      body: JSON.stringify(event),
+    }), env, 'developer', { waitUntil(promise: Promise<unknown>) { waits.push(promise); } });
+    await Promise.all(waits);
+    return accepted;
+  };
+
+  for (const [index, event] of events.entries()) {
+    const accepted = await deliver(event);
+    assert.equal(accepted.status, 202);
+    assert.deepEqual(await accepted.json(), { accepted: true, duplicate: false });
+    assert.equal(sends, index + 1);
+  }
+
+  const duplicate = await deliver(events[0]);
   assert.equal(duplicate.status, 202);
   assert.deepEqual(await duplicate.json(), { accepted: true, duplicate: true });
-  assert.equal(sends, 1);
+  assert.equal(sends, events.length);
 });
 
 test('Runner push rejects wrong channel and prunes expired push endpoints', async t => {
