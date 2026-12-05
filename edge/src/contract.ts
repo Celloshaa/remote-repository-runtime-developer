@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: d756a252643b3e3c8327cc5e049589190e7b11554ccd95eee17802d982d4dbe6
+// sha256: f047b40a777d6578642f905aad9848a1e7ed549eefc61f275077aa80305f1577
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,8 +8,8 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "d756a252643b3e3c8327cc5e049589190e7b11554ccd95eee17802d982d4dbe6";
-export const RELEASE_VERSION = "2.5.11";
+export const CONTRACT_SHA256 = "f047b40a777d6578642f905aad9848a1e7ed549eefc61f275077aa80305f1577";
+export const RELEASE_VERSION = "2.5.12";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
 export const CONTRACT_HEADER = 'X-Developer-Contract-Sha256';
@@ -17,7 +17,7 @@ export const GITNEXUS_ACCEPTANCE_RELEASE = "1.6.12";
 export const NODE_BUILD_VERSION = "24.18.1";
 export const SERVER_NAME = "repository-runtime";
 export const SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo";
-export const SERVER_INFO = {"name":"repository-runtime","version":"2.5.11"} as const;
+export const SERVER_INFO = {"name":"repository-runtime","version":"2.5.12"} as const;
 export const REQUEST_META_KEYS = ["io.modelcontextprotocol/protocolVersion","io.modelcontextprotocol/clientCapabilities"] as const;
 export const SLUG_PATTERN = "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$";
 export const RESULT_TYPE_COMPLETE = "complete";
@@ -140,7 +140,7 @@ export const SERVER_DISCOVER_RESULT = {
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "2.5.11"
+      "version": "2.5.12"
     }
   },
   "cacheScope": "private",
@@ -148,9 +148,9 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "d756a252643b3e3c8327cc5e049589190e7b11554ccd95eee17802d982d4dbe6",
+        "contract_sha256": "f047b40a777d6578642f905aad9848a1e7ed549eefc61f275077aa80305f1577",
         "mcp_revision": "2026-07-28",
-        "release_version": "2.5.11"
+        "release_version": "2.5.12"
       }
     },
     "tools": {}
@@ -2971,7 +2971,7 @@ export interface OwnerCapabilityMutationResponse {
 
 export type VersionResponseMcpRevision = "2026-07-28";
 
-export type VersionResponseReleaseVersion = "2.5.11";
+export type VersionResponseReleaseVersion = "2.5.12";
 
 export interface VersionResponse {
   "contract_sha256": string;
