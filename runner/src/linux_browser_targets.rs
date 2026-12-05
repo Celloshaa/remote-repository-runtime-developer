@@ -136,6 +136,7 @@ pub(crate) struct Observer {
     failure: Arc<Mutex<Option<String>>>,
     task: JoinHandle<()>,
     deadline: Duration,
+    targets_changed: Arc<tokio::sync::Notify>,
 }
 impl Drop for Observer {
     fn drop(&mut self) { self.task.abort(); }
@@ -169,6 +170,8 @@ impl Observer {
         let (requests, mut receiver) = mpsc::unbounded_channel::<Reply>();
         let failure = Arc::new(Mutex::new(None));
         let failed = failure.clone();
+        let targets_changed = Arc::new(tokio::sync::Notify::new());
+        let notify = targets_changed.clone();
         let task = tokio::spawn(async move {
             let mut next_id = 1u64;
             let mut pending: HashMap<u64, Reply> = HashMap::new();
@@ -197,7 +200,7 @@ impl Observer {
                                         }
                                     } else {
                                         pages.lock().expect("Browser pages").event(&value);
-                                        if matches!(value["method"].as_str(), Some("Target.targetCreated" | "Target.targetInfoChanged" | "Target.targetDestroyed")) { CHANGED.notify_one(); }
+                                        if matches!(value["method"].as_str(), Some("Target.targetCreated" | "Target.targetInfoChanged" | "Target.targetDestroyed")) { CHANGED.notify_one(); notify.notify_waiters(); }
                                     }
                                 }
                                 Message::Ping(bytes) => socket.send(Message::Pong(bytes)).await?,
@@ -211,10 +214,11 @@ impl Observer {
             if let Err(error) = result {
                 let message = format!("{error:#}");
                 failed.lock().expect("Browser observer failure").get_or_insert_with(|| message.clone());
+                notify.notify_waiters();
                 for (_, reply) in pending { let _ = reply.send(Err(anyhow::anyhow!(message.clone()))); }
             }
         });
-        let observer = Self { requests, failure, task, deadline };
+        let observer = Self { requests, failure, task, deadline, targets_changed };
         observer.initialize_targets(endpoint).await?;
         Ok(observer)
     }
@@ -254,6 +258,23 @@ impl Observer {
         if self.task.is_finished() { bail!("BROWSER_OBSERVER_DISCONNECTED: observer stopped"); }
         Ok(())
     }
+    pub(crate) async fn wait_closed(&self, target: &str) -> Result<Vec<Value>> {
+        tokio::time::timeout(self.deadline, async {
+            loop {
+                // Subscribe before querying so a destruction between the query
+                // and wait cannot be missed. No timer polling or repeated close.
+                let changed = self.targets_changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                let targets = self.snapshot().await?;
+                if targets.iter().all(|info| info["targetId"].as_str() != Some(target)) {
+                    return Ok(targets);
+                }
+                changed.await;
+            }
+        }).await.context("BROWSER_TAB_CLOSE_FAILED: Chrome did not destroy the target within the CDP operation deadline")?
+    }
+
     pub(crate) async fn snapshot(&self) -> Result<Vec<Value>> {
         self.check()?;
         let (reply, response) = oneshot::channel();

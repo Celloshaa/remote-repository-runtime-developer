@@ -325,9 +325,13 @@ async fn close_target(browser: &mut Browser, target: &str) -> Result<()> {
         .get(format!("{}/json/close/{target}", browser.endpoint))
         .send().await?.error_for_status();
     // Even a concurrent close returning HTTP 404 is successful only if absent.
-    let targets = browser.observer.snapshot().await?;
+    let mut targets = browser.observer.snapshot().await?;
+    if confirm_target_closed(target, &targets).is_err() {
+        result?;
+        targets = browser.observer.wait_closed(target).await?;
+    }
     confirm_target_closed(target, &targets)?;
-    let _ = result; // Target absence, not the HTTP acknowledgement, is authoritative.
+    // Target absence, not the HTTP acknowledgement, is authoritative.
     Ok(())
 }
 
