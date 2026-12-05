@@ -4201,6 +4201,14 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
             ));
         }
         Ok(None) => {
+            #[cfg(target_os = "linux")]
+            if let Err(error) = crate::linux_browser::close_turn_targets(
+                &runner.config_dir, &lease.canonical_repository, &session.id, &turn_id,
+            ).await {
+                // Cleanup is best-effort; retain failures for diagnosis without
+                // preventing semantic termination or skipping other owned tabs.
+                eprintln!("{error:#}");
+            }
             if !release_only {
                 crate::push::publish(
                     runner,

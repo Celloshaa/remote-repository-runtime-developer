@@ -650,7 +650,8 @@ async fn route(
         return match result {
             Ok(value) => { notify_repository_outputs(&runner); json_response(StatusCode::OK, &value) },
             Err(error) => json_response(
-                StatusCode::NOT_FOUND,
+                // A failed Chrome close is not evidence that the tab vanished.
+                if action == "close-tab" { StatusCode::BAD_GATEWAY } else { StatusCode::NOT_FOUND },
                 &json!({"error":"PreviewUnavailable","message":error.to_string()}),
             ),
         };

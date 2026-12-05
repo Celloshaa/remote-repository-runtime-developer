@@ -278,11 +278,11 @@ async fn reconnect(browser: &mut Browser) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn claim(target: &str, session: &str, repository: &Path, project: Option<&str>) -> Result<()> {
+pub(crate) async fn claim(target: &str, session: &str, turn_id: &str, repository: &Path, project: Option<&str>) -> Result<()> {
     let current = state().lock().await;
     let browser = current.as_ref().context("BROWSER_NOT_STARTED")?;
     browser.pages.lock().expect("Browser pages").claim(target, super::linux_browser_targets::PageOwner {
-        session: session.to_owned(), repository: repository.to_path_buf(), project: project.map(str::to_owned),
+        session: session.to_owned(), turn_id: turn_id.to_owned(), repository: repository.to_path_buf(), project: project.map(str::to_owned),
     })
 }
 
@@ -304,25 +304,54 @@ pub(crate) async fn owned_pages(config: &Path) -> Result<Vec<super::linux_browse
     Ok(browser.pages.lock().expect("Browser pages").inventory())
 }
 
+// A successful close means a fresh Chrome inventory no longer contains the ID.
+fn confirm_target_closed(target: &str, targets: &[serde_json::Value]) -> Result<()> {
+    if targets.iter().any(|info| info["targetId"].as_str() == Some(target)) {
+        bail!("BROWSER_TAB_CLOSE_FAILED: Chrome target {target} is still present");
+    }
+    Ok(())
+}
+
+async fn close_target(browser: &mut Browser, target: &str) -> Result<()> {
+    reconnect(browser).await?;
+    let targets = browser.observer.snapshot().await?;
+    if !targets.iter().any(|info| info["targetId"].as_str() == Some(target)) {
+        return Ok(()); // Already closed, including by another cleanup operation.
+    }
+    if !browser.pages.lock().expect("Browser pages").is_owned(target) {
+        bail!("PAGE_NOT_OWNED: Browser target is not owned by Developer");
+    }
+    let result = reqwest::Client::builder().no_proxy().build()?
+        .get(format!("{}/json/close/{target}", browser.endpoint))
+        .send().await?.error_for_status();
+    // Even a concurrent close returning HTTP 404 is successful only if absent.
+    let targets = browser.observer.snapshot().await?;
+    confirm_target_closed(target, &targets)?;
+    let _ = result; // Target absence, not the HTTP acknowledgement, is authoritative.
+    Ok(())
+}
+
 pub(crate) async fn close_owned_target(config: &Path, target: &str) -> Result<()> {
     let endpoint = existing_endpoint(config).await?;
-    {
-        let mut current = state().lock().await;
-        let browser = current.as_mut().context("BROWSER_NOT_STARTED")?;
-        if browser.endpoint != endpoint { bail!("BROWSER_INSTANCE_MISMATCH: managed browser identity changed"); }
-        reconnect(browser).await?;
-        browser.observer.snapshot().await?;
-        if !browser.pages.lock().expect("Browser pages").is_owned(target) {
-            bail!("PAGE_NOT_OWNED: Browser target is not owned by Developer");
-        }
-    }
-    reqwest::Client::builder().no_proxy().build()?
-        .get(format!("{endpoint}/json/close/{target}"))
-        .send().await?.error_for_status()?;
     let mut current = state().lock().await;
     let browser = current.as_mut().context("BROWSER_NOT_STARTED")?;
+    if browser.endpoint != endpoint { bail!("BROWSER_INSTANCE_MISMATCH: managed browser identity changed"); }
+    close_target(browser, target).await
+}
+
+pub(crate) async fn close_turn_targets(config: &Path, repository: &Path, session: &str, turn_id: &str) -> Result<()> {
+    let mut current = state().lock().await;
+    let Some(browser) = current.as_mut().filter(|browser| browser.config == config) else { return Ok(()); };
     reconnect(browser).await?;
-    let _ = browser.observer.snapshot().await?;
+    browser.observer.snapshot().await?;
+    let targets = browser.pages.lock().expect("Browser pages").owned_by_turn(repository, session, turn_id);
+    let mut failures = Vec::new();
+    for target in targets {
+        if let Err(error) = close_target(browser, &target).await {
+            failures.push(format!("{target}: {error:#}"));
+        }
+    }
+    if !failures.is_empty() { bail!("BROWSER_TURN_CLEANUP_FAILED: {}", failures.join("; ")); }
     Ok(())
 }
 
@@ -584,6 +613,14 @@ mod tests {
     use futures_util::{SinkExt, StreamExt};
 
     #[test]
+    fn linux_browser_close_requires_actual_target_absence() {
+        let targets = [serde_json::json!({"targetId":"still-open","type":"page"})];
+        assert!(confirm_target_closed("still-open", &targets).unwrap_err().to_string().contains("still present"));
+        confirm_target_closed("already-closed", &targets).unwrap();
+        confirm_target_closed("already-closed", &[]).unwrap();
+    }
+
+    #[test]
     fn linux_browser_rejects_an_existing_forced_direct_launch() {
         for flag in ["--no-proxy-server", "--no-proxy-server=false"] {
             let error = verify_native_networking(&["chrome", flag]).unwrap_err();
@@ -770,6 +807,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!("developer-browser-{}", uuid::Uuid::new_v4()));
         let runtime = crate::core::runtime_config::RuntimeConfig::default();
         runtime.save(&root).unwrap();
+        fs::write(root.join("install.json"), serde_json::to_vec(&serde_json::json!({
+            "slug":"fixture", "lease_owner":"fixture", "listen":"127.0.0.1:57123",
+            "public_origin":"https://example.test", "transport":"server"
+        })).unwrap()).unwrap();
         let mut settings = crate::execution_target::InstanceSettings::default();
         settings.network.mode = crate::network::NetworkMode::Direct;
         settings.save(&root).unwrap();
@@ -791,7 +832,7 @@ mod tests {
             // cannot prevent that callback.
             stage.set("parent target activation");
             cdp(&mut first_socket, 17, "Target.activateTarget", serde_json::json!({"targetId":parent_target})).await;
-            claim(parent_target, "fixture", &root, Some("fixture")).await.unwrap();
+            claim(parent_target, "fixture", "fixture-turn", &root, Some("fixture")).await.unwrap();
             stage.set("parent rendered document record");
             let parent = records.recv().await.unwrap();
             compare_desktop(&parent, &parent);
@@ -849,6 +890,31 @@ mod tests {
             let reattached = records.recv().await.unwrap();
             assert_eq!(reattached["phase"], "/after-observer-restart");
             compare_desktop(&parent, &reattached);
+            stage.set("Turn cleanup and confirmed manual close");
+            let inventory = cdp(&mut first_socket, 17, "Target.getTargets", serde_json::json!({})).await;
+            let tab_id = inventory["targetInfos"].as_array().unwrap().iter()
+                .find(|target| target["url"] == format!("{origin}/new-tab")).unwrap()["targetId"].as_str().unwrap().to_owned();
+            claim(&tab_id, "fixture", "previous-turn", &root, Some("fixture")).await.unwrap();
+            let user = cdp(&mut first_socket, 18, "Target.createTarget", serde_json::json!({"url":"about:blank#user-owned"})).await;
+            let user_id = user["targetId"].as_str().unwrap();
+            close_turn_targets(&root, &root, "fixture", "fixture-turn").await.unwrap();
+            close_turn_targets(&root, &root, "fixture", "fixture-turn").await.unwrap();
+            let remaining = cdp(&mut first_socket, 19, "Target.getTargets", serde_json::json!({})).await;
+            let ids: std::collections::HashSet<_> = remaining["targetInfos"].as_array().unwrap().iter()
+                .filter_map(|target| target["targetId"].as_str()).collect();
+            assert!(owned_before.iter().all(|target| !ids.contains(target.as_str())), "Turn leaked a Chrome target: {remaining}");
+            assert!(ids.contains(tab_id.as_str()), "previous Turn's tab was closed");
+            assert!(ids.contains(user_id), "user-owned tab was closed");
+            assert_eq!(owned_targets("fixture").await.unwrap(), [tab_id.clone()].into(), "Turn cleanup left an owned popup behind");
+            let previews = crate::preview::list(&root, None, &tokio_util::sync::CancellationToken::new()).await.unwrap();
+            let preview = previews["previews"].as_array().unwrap().iter()
+                .find(|preview| preview["target_id"] == tab_id).unwrap();
+            let preview_id = preview["id"].as_str().unwrap().to_owned();
+            crate::preview::close_browser_tab(&root, &preview_id, &tokio_util::sync::CancellationToken::new()).await.unwrap();
+            let remaining = cdp(&mut first_socket, 20, "Target.getTargets", serde_json::json!({})).await;
+            assert!(remaining["targetInfos"].as_array().unwrap().iter().all(|target| target["targetId"] != tab_id));
+            let previews = crate::preview::list(&root, None, &tokio_util::sync::CancellationToken::new()).await.unwrap();
+            assert!(previews["previews"].as_array().unwrap().iter().all(|preview| preview["target_id"] != tab_id));
             stage.set("cookie persistence write/first Chrome shutdown");
             let expires = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 86400;
             cdp(&mut first_socket, 1, "Storage.setCookies", serde_json::json!({"cookies":[{"name":"developer_profile_fixture","value":"retained","domain":"localhost","path":"/","expires":expires}]})).await;

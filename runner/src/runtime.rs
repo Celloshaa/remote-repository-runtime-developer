@@ -990,7 +990,11 @@ async fn create_browser_proxy_context(
         .to_owned();
 
     #[cfg(target_os = "linux")]
-    crate::linux_browser::claim(&target_id, &active_work_session_id(), repository, project).await?;
+    {
+        let turn_id = crate::activity::ACTIVE_SESSION.try_with(|session| session.current_turn_id()).ok().flatten()
+            .context("Browser page creation requires an active Turn")?;
+        crate::linux_browser::claim(&target_id, &active_work_session_id(), &turn_id, repository, project).await?;
+    }
 
     let auth_cancel = if let (Some(username), Some(password)) = (policy.username, policy.password) {
         let attached = browser_cdp_call(
