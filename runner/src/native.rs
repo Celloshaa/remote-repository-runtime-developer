@@ -2337,23 +2337,31 @@ fn ensure_request_turn(
         ));
     }
 
-    if turn_identity_hash.is_none() && prompt_bytes.is_none() {
-        let Some(current_turn_id) = session.current_turn_id() else {
+    if turn_identity_hash.is_none() {
+        if let Some(current_turn_id) = session.current_turn_id() {
+            let current = history
+                .turn(&session.id, &current_turn_id)
+                .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+            if let Some(turn) = current
+                && turn.status == "active"
+                && prompt_bytes.as_deref().is_some_and(|prompt| {
+                    turn.prompt_bytes.as_deref() == Some(prompt)
+                })
+            {
+                return Ok(turn);
+            }
+            if prompt_bytes.is_none() {
+                return Err(tool_error(
+                    ToolErrorContentCode::NoActiveTurn,
+                    "No active Turn; call open_repository or open_ephemeral_workspace with the exact user_prompt first",
+                ));
+            }
+        } else if prompt_bytes.is_none() {
             return Err(tool_error(
                 ToolErrorContentCode::NoActiveTurn,
                 "No active Turn; call open_repository or open_ephemeral_workspace with the exact user_prompt first",
             ));
-        };
-        return history
-            .turn(&session.id, &current_turn_id)
-            .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?
-            .filter(|turn| turn.status == "active")
-            .ok_or_else(|| {
-                tool_error(
-                    ToolErrorContentCode::NoActiveTurn,
-                    "No active Turn; call open_repository or open_ephemeral_workspace with the exact user_prompt first",
-                )
-            });
+        }
     }
 
     let now = crate::activity::now();
@@ -2570,7 +2578,7 @@ fn open_repository_output(
     };
     history.record_turn_git_before(&session.id, &turn.turn_id, &git)?;
     let instructions = format!(
-        "{}\n\n{}\n\nLease capabilities: {}. Conversation: {}. Exact user_prompt is persisted; pass turn_id to invoke. Historical registered artifacts are directly available through the top-level query_history tool: use scope=repository, view=artifacts with cursor/artifact_limit; do not discover another artifact provider. Prefer each artifact's local_path/local_url on this Runner and use online_url only when remote access is actually required. Use query_history scope=repository for other paged headers or explicitly selected prompt/log/final_state evidence across chats. Continue each Turn's evidence with its Conversation/Turn IDs and cursor; read_log_item expands one row. Use the latest linked_event_id as review_of. If rejected for a stale anchor, retry the same action once using details.review_of. Persist Live Guidance replies in review.guidance_answers against the delivering event. Canonical routes: review.owner_input_requests for owner input, manage_artifacts register for owner outputs, get_preview(path) for static files and get_preview() for managed localhost apps, Developer Browser for Work Session tabs, GitHub MCP with Developer Vault for GitHub and GitHub Actions for hosted delivery, manage_execution for durable Runner-local jobs, Shrimp for task state, and Octofs for source files. Before answering, finalize_turn with truthful outcome/final_summary; close_repository releases the lease and classifies an unfinished Turn as interrupted. Neither operation deletes the Conversation.",
+        "{}\n\n{}\n\nLease capabilities: {}. Conversation: {}. Exact user_prompt is persisted; pass turn_id to invoke. Temporary ExecutionInProgress/RepositoryWorkBusy or a running managed job never starts a new user Turn: keep the current lease/work_session/turn_id/interaction_id, observe or wait for existing work, and retry the exact action; reopen only when the tool explicitly requires lease refresh, preserving the same exact user_prompt and interaction_id. Historical registered artifacts are directly available through the top-level query_history tool: use scope=repository, view=artifacts with cursor/artifact_limit; do not discover another artifact provider. Prefer each artifact's local_path/local_url on this Runner and use online_url only when remote access is actually required. Use query_history scope=repository for other paged headers or explicitly selected prompt/log/final_state evidence across chats. Continue each Turn's evidence with its Conversation/Turn IDs and cursor; read_log_item expands one row. Use the latest linked_event_id as review_of. If rejected for a stale anchor, retry the same action once using details.review_of. Persist Live Guidance replies in review.guidance_answers against the delivering event. Canonical routes: review.owner_input_requests for owner input, manage_artifacts register for owner outputs, get_preview(path) for static files and get_preview() for managed localhost apps, Developer Browser for Work Session tabs, GitHub MCP with Developer Vault for GitHub and GitHub Actions for hosted delivery, manage_execution for durable Runner-local jobs, Shrimp for task state, and Octofs for source files. Before answering, finalize_turn with truthful outcome/final_summary; close_repository releases the lease and classifies an unfinished Turn as interrupted. Neither operation deletes the Conversation.",
         crate::engineering::bootstrap_instructions(
             &project_instructions,
             &lease.runtime.skill_text("efficient-continuous-delivery")?,
@@ -3189,13 +3197,13 @@ async fn invoke(
         Err(crate::lease::WorkClaimFailure::Busy) => {
             return Ok(tool_error(
                 ToolErrorContentCode::RepositoryWorkBusy,
-                "repository has active work in another session; continue after the active call or durable job finishes",
+                "repository has active work in another session; keep this Turn and the current lease/work_session/turn_id/interaction_id unchanged, observe or wait for the active call or durable job, then retry the same invoke; do not open a new Turn",
             ));
         }
         Err(crate::lease::WorkClaimFailure::Superseded) => {
             return Ok(tool_error(
                 ToolErrorContentCode::RepositoryWorkSuperseded,
-                "this repository work claim was superseded by a newer session; close and reopen the repository before starting more work",
+                "this repository work claim was superseded by a newer session; do not invent a new user Turn or interaction_id. If this same user interaction must continue mutating, refresh the repository lease while preserving the exact user_prompt and interaction_id, then continue with the returned lease/work_session/turn_id",
             ));
         }
     };
@@ -6114,6 +6122,85 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
 
     #[tokio::test]
     #[cfg(windows)]
+    async fn identityless_reopen_reuses_only_matching_active_turn() {
+        let (root, _, runner) = runner_fixture();
+        let first = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "runner":"fixture",
+                "user_prompt":"same identityless prompt",
+                "work_title":"Identityless first"
+            }),
+            "chat-identityless",
+        )
+        .await;
+        assert_ne!(first.get("isError"), Some(&Value::Bool(true)), "{first}");
+        let first = structured_content(&first);
+        let first_lease = first["lease"].as_str().unwrap().to_owned();
+        let first_session = first["work_session"].as_str().unwrap().to_owned();
+        let first_turn = first["turn_id"].as_str().unwrap().to_owned();
+
+        let retry = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "runner":"fixture",
+                "user_prompt":"same identityless prompt",
+                "work_title":"Identityless retry"
+            }),
+            "chat-identityless",
+        )
+        .await;
+        assert_ne!(retry.get("isError"), Some(&Value::Bool(true)), "{retry}");
+        let retry = structured_content(&retry);
+        assert_eq!(retry["lease"], first_lease);
+        assert_eq!(retry["turn_id"], first_turn);
+        let history = repository_history(&runner, &runner.leases.get(&first_lease).unwrap()).unwrap();
+        let (turns, _) = history.turn_page(&first_session, None, 20).unwrap();
+        assert_eq!(turns.len(), 1, "identity-less retry must not create a Turn");
+        assert_eq!(turns[0].status, "active");
+
+        let closed = dispatch_fixture_with_host_session(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({"lease":first_lease,"work_session":first_session,"outcome":"completed"}),
+            "chat-identityless",
+        )
+        .await;
+        assert_eq!(structured_content(&closed)["closed"], true);
+
+        let reopened = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "runner":"fixture",
+                "user_prompt":"same identityless prompt",
+                "work_title":"Identityless after completion"
+            }),
+            "chat-identityless",
+        )
+        .await;
+        assert_ne!(reopened.get("isError"), Some(&Value::Bool(true)), "{reopened}");
+        let reopened = structured_content(&reopened);
+        assert_ne!(reopened["turn_id"].as_str().unwrap(), first_turn);
+        let new_lease = reopened["lease"].as_str().unwrap().to_owned();
+        let cleanup = dispatch_fixture_with_host_session(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({"lease":new_lease,"work_session":reopened["work_session"].as_str().unwrap()}),
+            "chat-identityless",
+        )
+        .await;
+        assert_eq!(structured_content(&cleanup)["closed"], true);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
     async fn invoke_registers_next_user_prompt_without_reopening_repository() {
         let (root, _, runner) = runner_fixture();
         let opened = dispatch_fixture_with_host_session(
@@ -6661,6 +6748,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         let second_lease = second["lease"].as_str().unwrap().to_owned();
         let first_session = first["session_id"].as_str().unwrap().to_owned();
         let second_session = second["session_id"].as_str().unwrap().to_owned();
+        let second_turn = second["turn_id"].as_str().unwrap().to_owned();
 
         assert_ne!(first_lease, second_lease);
         assert_ne!(first_session, second_session);
@@ -6716,6 +6804,10 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         .await;
         assert_eq!(blocked.get("isError"), Some(&Value::Bool(true)));
         assert_eq!(structured_content(&blocked)["code"], "RepositoryWorkBusy");
+        let (busy_turns, _) = history.turn_page(&second_session, None, 20).unwrap();
+        assert_eq!(busy_turns.len(), 1, "Busy must not create another Turn");
+        assert_eq!(busy_turns[0].turn_id, second_turn);
+        assert_eq!(busy_turns[0].status, "active");
         drop(active);
         assert!(!runner.leases.repository_has_active_work(&repository));
 
@@ -6740,6 +6832,8 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
 
         let (second_turns, _) = history.turn_page(&second_session, None, 20).unwrap();
         assert_eq!(second_turns.len(), 1);
+        assert_eq!(second_turns[0].turn_id, second_turn);
+        assert_eq!(second_turns[0].status, "active");
         assert_eq!(second_turns[0].conversation_id, second_session);
 
         let stale = dispatch_fixture_with_host_session(
