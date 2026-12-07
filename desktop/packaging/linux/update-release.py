@@ -34,6 +34,9 @@ RUNTIME_CONFIG = STATE / "runtime.json"
 ACTIVE_COMPONENT_RECEIPT = STATE / "components/active/linux-runtime.json"
 HEX40 = re.compile(r"^[a-f0-9]{40}$")
 HEX64 = re.compile(r"^[a-f0-9]{64}$")
+LEGACY_RELEASE_STAGE_ROOT = Path("/var/tmp")
+LEGACY_RELEASE_STAGE = re.compile(r"^developer-release-[0-9]+$")
+LEGACY_RELEASE_STAGE_MIN_AGE_SECONDS = 24 * 60 * 60
 
 
 def fail(message: str) -> None:
@@ -567,6 +570,32 @@ def cleanup_orphan_stages() -> list[str]:
     return removed
 
 
+def cleanup_stale_legacy_release_stages(
+    now: float | None = None,
+) -> tuple[list[str], list[str]]:
+    if not LEGACY_RELEASE_STAGE_ROOT.exists():
+        return [], []
+    cutoff = (time.time() if now is None else now) - LEGACY_RELEASE_STAGE_MIN_AGE_SECONDS
+    removed = []
+    errors = []
+    for path in sorted(LEGACY_RELEASE_STAGE_ROOT.iterdir(), key=lambda item: item.name):
+        if not LEGACY_RELEASE_STAGE.fullmatch(path.name) or path.is_symlink():
+            continue
+        try:
+            metadata = path.stat()
+        except OSError as error:
+            errors.append(f"{path.name}: {error}")
+            continue
+        if not stat.S_ISDIR(metadata.st_mode) or metadata.st_mtime > cutoff:
+            continue
+        try:
+            shutil.rmtree(path)
+            removed.append(path.name)
+        except OSError as error:
+            errors.append(f"{path.name}: {error}")
+    return removed, errors
+
+
 def stage_release_archive(
     archive: Path, destination: Path, source_sha: str
 ) -> tuple[dict, dict]:
@@ -686,6 +715,9 @@ def main() -> None:
     lock_path = ROOT / ".install.lock"
     with lock_path.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        legacy_stages_removed, legacy_stage_cleanup_errors = cleanup_stale_legacy_release_stages()
+        for error in legacy_stage_cleanup_errors:
+            print(f"Developer legacy staging cleanup warning: {error}", file=sys.stderr)
 
         if arguments.rollback_to_sha or arguments.rollback_worker_version_id:
             if arguments.development_only:
@@ -700,6 +732,8 @@ def main() -> None:
             pruned_releases, prune_errors = prune_releases(active, current_before)
             result["pruned_releases"] = pruned_releases
             result["prune_errors"] = prune_errors
+            result["legacy_stages_removed"] = legacy_stages_removed
+            result["legacy_stage_cleanup_errors"] = legacy_stage_cleanup_errors
             for error in prune_errors:
                 print(f"Developer release prune warning: {error}", file=sys.stderr)
             print(json.dumps(result, sort_keys=True))
@@ -737,6 +771,8 @@ def main() -> None:
                 print(json.dumps({
                     "changed": False, "development_only": True, "source_sha": source_sha,
                     "active_release": str(previous), "health": live,
+                    "legacy_stages_removed": legacy_stages_removed,
+                    "legacy_stage_cleanup_errors": legacy_stage_cleanup_errors,
                 }, sort_keys=True))
                 return
             root_access = None
@@ -781,6 +817,8 @@ def main() -> None:
                 "artifact_digest": artifact_digest,
                 "repository": repository,
                 "orphan_stages_removed": orphan_stages_removed,
+                "legacy_stages_removed": legacy_stages_removed,
+                "legacy_stage_cleanup_errors": legacy_stage_cleanup_errors,
                 "root_access": root_access,
                 "health": live,
                 "online_stage": online_stage,
@@ -901,6 +939,8 @@ def main() -> None:
             "repository": repository,
             "artifact_build_run_id": outer_provenance.get("github_workflow_run_id"),
             "orphan_stages_removed": orphan_stages_removed,
+            "legacy_stages_removed": legacy_stages_removed,
+            "legacy_stage_cleanup_errors": legacy_stage_cleanup_errors,
             "pruned_releases": pruned_releases,
             "prune_errors": prune_errors,
             "active_release": str(destination),

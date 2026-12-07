@@ -639,6 +639,14 @@ fn decode_result(directory: &Path, expected_sha256: &str) -> Result<JsonObject> 
     serde_json::from_slice(&bytes).context("managed execution result is malformed")
 }
 
+fn cleanup_terminal_executor(directory: &Path) -> Result<bool> {
+    match fs::remove_file(directory.join(EXECUTOR_FILE)) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn complete_state(
     directory: &Path,
     mut state: State,
@@ -654,6 +662,10 @@ fn complete_state(
     state.terminal_state = Some(terminal_state.to_string());
     state.result_sha256 = Some(digest);
     write_state(directory, &state)?;
+    // The executor is launch-only. Durable state/result/log remain authoritative after completion.
+    // Windows may still have the executable open while the helper publishes completion, so cleanup
+    // is best-effort here and retried by terminal status/reconciliation paths.
+    let _ = cleanup_terminal_executor(directory);
     // Active markers are derived navigation only; durable completion must not depend on cleanup.
     let _ = remove_active_marker(directory);
     Ok(())
@@ -678,6 +690,7 @@ fn stable_status(directory: &Path, repository: &Path) -> Result<Option<Status>> 
             .as_deref()
             .context("managed execution complete state has no result SHA-256")?;
         let result = decode_result(directory, digest)?;
+        let _ = cleanup_terminal_executor(directory);
         return Ok(Some(Status::Complete {
             job: job_from_state(directory, &state, Some(&result)),
             result,
@@ -715,6 +728,7 @@ fn status_unlocked(directory: &Path, repository: &Path) -> Result<Status> {
             .get_or_insert_with(|| result_terminal_state(&result).to_string());
         state.result_sha256 = Some(digest);
         write_state(directory, &state)?;
+        let _ = cleanup_terminal_executor(directory);
         return Ok(Status::Complete {
             job: job_from_state(directory, &state, Some(&result)),
             result,
@@ -765,6 +779,9 @@ pub(crate) fn reconcile_stale(config_dir: &Path) -> Result<usize> {
                 continue;
             };
             if state.state != "running" {
+                if state.state == "complete" {
+                    let _ = cleanup_terminal_executor(&directory);
+                }
                 continue;
             }
 
@@ -1796,8 +1813,10 @@ mod tests {
         ));
         let result = mcp::structured_result(json!({"exit_code": 0}));
         let guard = lock(&directory).unwrap();
+        fs::write(directory.join(EXECUTOR_FILE), b"executor").unwrap();
         complete_state(&directory, state, &result, "completed").unwrap();
         drop(guard);
+        assert!(!directory.join(EXECUTOR_FILE).exists());
         let bytes = fs::read(directory.join(RESULT_FILE)).unwrap();
         for _ in 0..2 {
             match start(&root, &root, &execution, command, 0, false, Some(key)).unwrap() {
@@ -1835,6 +1854,81 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+
+    #[test]
+    fn running_job_reconciliation_keeps_executor() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-running-executor-retention-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let root = fs::canonicalize(root).unwrap();
+        let running = test_running_job(&root, &root).unwrap();
+        fs::write(running.directory.join(EXECUTOR_FILE), b"executor").unwrap();
+
+        assert_eq!(reconcile_stale(&root).unwrap(), 0);
+        assert!(running.directory.join(EXECUTOR_FILE).is_file());
+
+        drop(running);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn legacy_terminal_reconciliation_compacts_executor_and_preserves_durable_truth() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-terminal-executor-compaction-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let root = fs::canonicalize(root).unwrap();
+        ensure_test_workspace_registration(&root, &root).unwrap();
+        let job_id = "legacy-terminal-executor";
+        let directory = state_dir(&root, &root, job_id).unwrap();
+        ensure_private_directory(&directory).unwrap();
+        fs::write(directory.join(LOG_FILE), b"durable log\n").unwrap();
+        atomic_write(&directory.join(AWARENESS_PENDING_FILE), b"pending\n").unwrap();
+        mark_pending(&directory).unwrap();
+        let result = mcp::structured_result(json!({"exit_code": 0}));
+        complete_state(
+            &directory,
+            State {
+                version: VERSION,
+                repository: repository_text(&root),
+                nonce: job_id.into(),
+                pid: u32::MAX,
+                state: "running".into(),
+                command: "legacy terminal".into(),
+                started_at: now_millis(),
+                completed_at: None,
+                exit_code: None,
+                terminal_state: None,
+                result_sha256: None,
+                execution: crate::execution_target::ExecutionTarget::Native,
+                request_fingerprint: None,
+            },
+            &result,
+            "completed",
+        )
+        .unwrap();
+        fs::write(directory.join(EXECUTOR_FILE), b"legacy executor").unwrap();
+
+        assert_eq!(reconcile_stale(&root).unwrap(), 0);
+        assert!(!directory.join(EXECUTOR_FILE).exists());
+        assert_eq!(fs::read(directory.join(LOG_FILE)).unwrap(), b"durable log\n");
+        assert!(pending_terminal_jobs(&root, &root)
+            .unwrap()
+            .iter()
+            .any(|job| job.job_id == job_id));
+        match status(&root, &root, job_id).unwrap().unwrap() {
+            Status::Complete { job, result: recovered } => {
+                assert_eq!(job.state, "completed");
+                assert_eq!(recovered, result);
+            }
+            other => panic!("terminal compaction must preserve durable status: {other:?}"),
+        }
+
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn job_history_pages_are_newest_first_and_do_not_load_terminal_payloads() {
         let repository = std::env::temp_dir().join(format!(

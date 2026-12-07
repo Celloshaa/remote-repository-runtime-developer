@@ -76,6 +76,7 @@ class DevelopmentActivationTests(unittest.TestCase):
                     "--repository", "owner/repo",
                 ]),
                 mock.patch.object(UPDATER, "cleanup_orphan_stages", return_value=[]),
+                mock.patch.object(UPDATER, "cleanup_stale_legacy_release_stages", return_value=([], [])),
                 mock.patch.object(UPDATER, "require_current_release", return_value=(release, {}, {})),
                 mock.patch.object(UPDATER, "probe_active_release", return_value={"ready": True}),
                 mock.patch.object(UPDATER, "run_online_surface") as online,
@@ -173,6 +174,47 @@ class CleanupTests(unittest.TestCase):
             self.assertTrue(nonrelease.is_dir())
             self.assertTrue(symlink.is_symlink())
 
+
+    def test_stale_legacy_release_cleanup_is_age_pattern_and_symlink_guarded(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stale = root / "developer-release-123"
+            fresh = root / "developer-release-456"
+            current_updater = root / "developer-release-update-789"
+            invalid = root / "developer-release-abc"
+            regular_file = root / "developer-release-321"
+            symlink_target = root / "manual-target"
+            symlink = root / "developer-release-999"
+            for path in (stale, fresh, current_updater, invalid, symlink_target):
+                path.mkdir()
+            regular_file.write_text("keep\n", encoding="utf-8")
+            symlink.symlink_to(symlink_target, target_is_directory=True)
+            now = 1_000_000.0
+            os.utime(
+                stale,
+                (now - UPDATER.LEGACY_RELEASE_STAGE_MIN_AGE_SECONDS - 1,) * 2,
+            )
+            os.utime(
+                fresh,
+                (now - UPDATER.LEGACY_RELEASE_STAGE_MIN_AGE_SECONDS + 1,) * 2,
+            )
+            os.utime(
+                current_updater,
+                (now - UPDATER.LEGACY_RELEASE_STAGE_MIN_AGE_SECONDS - 1,) * 2,
+            )
+
+            with mock.patch.object(UPDATER, "LEGACY_RELEASE_STAGE_ROOT", root):
+                removed, errors = UPDATER.cleanup_stale_legacy_release_stages(now=now)
+
+            self.assertEqual(removed, ["developer-release-123"])
+            self.assertEqual(errors, [])
+            self.assertFalse(stale.exists())
+            self.assertTrue(fresh.is_dir())
+            self.assertTrue(current_updater.is_dir())
+            self.assertTrue(invalid.is_dir())
+            self.assertTrue(regular_file.is_file())
+            self.assertTrue(symlink.is_symlink())
+            self.assertTrue(symlink_target.is_dir())
 
     def test_previous_release_candidate_uses_highest_valid_version(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
