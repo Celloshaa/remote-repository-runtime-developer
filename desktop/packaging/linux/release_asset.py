@@ -1,4 +1,6 @@
 """Publish/verify the canonical hosted package using a GitHub draft release."""
+
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -7,17 +9,47 @@ import subprocess
 import sys
 import zipfile
 
+STALE_DRAFT_MIN_AGE_SECONDS = 24 * 60 * 60
 
 def gh(*args):
     return subprocess.check_output(["gh", *args], text=True)
 
 
-def release_for(repo, tag):
+def releases(repo):
     pages = json.loads(gh("api", f"repos/{repo}/releases?per_page=100", "--paginate", "--slurp"))
-    matches = [release for page in pages for release in page if release["tag_name"] == tag]
+    return [release for page in pages for release in page]
+
+
+def release_for(repo, tag):
+    matches = [release for release in releases(repo) if release["tag_name"] == tag]
     if len(matches) > 1:
         raise RuntimeError("Release tag has ambiguous ownership")
     return matches[0] if matches else None
+
+
+def cleanup_stale_drafts(repo, current_tag, now=None):
+    now = now or datetime.now(timezone.utc)
+    removed = []
+    for release in releases(repo):
+        if not release.get("draft") or release.get("prerelease") or release.get("tag_name") == current_tag:
+            continue
+        if not str(release.get("name") or "").startswith("Developer "):
+            continue
+        release_id = release.get("id")
+        created_at = release.get("created_at")
+        if not isinstance(release_id, int) or not created_at:
+            continue
+        try:
+            created = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            continue
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        if (now - created).total_seconds() < STALE_DRAFT_MIN_AGE_SECONDS:
+            continue
+        gh("api", "--method", "DELETE", f"repos/{repo}/releases/{release_id}")
+        removed.append(release.get("tag_name") or str(release_id))
+    return removed
 
 
 def identity(release, source, build, asset_id, digest, name):
@@ -46,6 +78,11 @@ def package_archive(directory, archive):
 
 
 def publish(repo, tag, source, build, name):
+    removed = cleanup_stale_drafts(repo, tag)
+    if removed:
+        shown = ", ".join(removed[:10])
+        suffix = "" if len(removed) <= 10 else f" (+{len(removed) - 10} more)"
+        print(f"Removed stale Developer draft releases: {shown}{suffix}", file=sys.stderr)
     archive = Path(name)
     digest = package_archive(Path("linux-release-artifact"), archive)
     release = release_for(repo, tag)

@@ -1,4 +1,7 @@
 """Focused provenance tests; run only in the canonical hosted Linux updater gate."""
+
+from datetime import datetime, timezone
+import json
 import hashlib
 from pathlib import Path
 import tempfile
@@ -47,9 +50,40 @@ class ReleaseAssetTests(unittest.TestCase):
             release_asset.identity(release, "a" * 40, "42", "7", "sha256:abc", "package.zip")
 
     def test_draft_discovery_uses_authenticated_release_inventory(self):
-        import json
         with mock.patch.object(release_asset, "gh", return_value=json.dumps([[{"tag_name": "v2.5.0", "draft": True}]])):
             self.assertTrue(release_asset.release_for("owner/repo", "v2.5.0")["draft"])
+
+    def test_stale_draft_cleanup_deletes_only_old_noncurrent_developer_drafts(self):
+        now = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
+        inventory = [[
+            {"id": 10, "tag_name": "v2.5.8", "name": "Developer 2.5.8", "draft": True,
+             "prerelease": False, "created_at": "2026-12-05T10:00:00Z"},
+            {"id": 11, "tag_name": "v2.5.12", "name": "Developer 2.5.12", "draft": True,
+             "prerelease": False, "created_at": "2026-12-07T11:30:00Z"},
+            {"id": 12, "tag_name": "v2.5.13", "name": "Developer 2.5.13", "draft": True,
+             "prerelease": False, "created_at": "2026-12-01T00:00:00Z"},
+            {"id": 13, "tag_name": "v2.5.7", "name": "Developer 2.5.7", "draft": False,
+             "prerelease": False, "created_at": "2026-12-01T00:00:00Z"},
+            {"id": 14, "tag_name": "v2.5.6-rc", "name": "Developer 2.5.6-rc", "draft": True,
+             "prerelease": True, "created_at": "2026-12-01T00:00:00Z"},
+            {"id": 15, "tag_name": "v1", "name": "Other Product", "draft": True,
+             "prerelease": False, "created_at": "2026-12-01T00:00:00Z"},
+            {"tag_name": "v2.5.5", "name": "Developer 2.5.5", "draft": True,
+             "prerelease": False, "created_at": "2026-12-01T00:00:00Z"},
+            {"id": 16, "tag_name": "v2.5.4", "name": "Developer 2.5.4", "draft": True,
+             "prerelease": False, "created_at": "not-a-date"},
+        ]]
+        with mock.patch.object(release_asset, "gh", side_effect=[json.dumps(inventory), ""]) as github:
+            removed = release_asset.cleanup_stale_drafts("owner/repo", "v2.5.13", now=now)
+
+        self.assertEqual(removed, ["v2.5.8"])
+        self.assertEqual(
+            github.mock_calls,
+            [
+                mock.call("api", "repos/owner/repo/releases?per_page=100", "--paginate", "--slurp"),
+                mock.call("api", "--method", "DELETE", "repos/owner/repo/releases/10"),
+            ],
+        )
 
 
 if __name__ == "__main__":
