@@ -250,7 +250,7 @@ jobs:
         if: ${{ inputs.mode == 'build' || (inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'generated' || inputs.verify_scope == 'runner')) }}
         run: |
           rustup toolchain install "$RUST_PIN" --profile minimal
-          if [ "${{ inputs.mode }}" = verify ] && { [ "${{ inputs.verify_scope }}" = full ] || [ "${{ inputs.verify_scope }}" = generated ]; }; then
+          if [ "${{ inputs.mode }}" = verify ] && { [ "${{ inputs.verify_scope }}" = full ] || [ "${{ inputs.verify_scope }}" = generated ] || [ "${{ inputs.verify_scope }}" = runner ]; }; then
             rustup component add rustfmt --toolchain "$RUST_PIN"
           fi
 
