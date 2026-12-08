@@ -453,7 +453,20 @@ impl ServerHandler for DeveloperServer {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
-        result.map_err(|error| {
+        let error_resources = if result.is_err() {
+            let errors = crate::turn_resources::reconcile(&self.runner.config_dir).await;
+            Some(crate::turn_resources::snapshot(&self.runner.config_dir, errors))
+        } else { None };
+        result.map_err(|mut error| {
+            if let Some(resources) = error_resources {
+                let mut data = match error.data.take() {
+                    Some(serde_json::Value::Object(data)) => data,
+                    Some(value) => serde_json::Map::from_iter([("original".into(), value)]),
+                    None => serde_json::Map::new(),
+                };
+                data.insert("resources".into(), resources);
+                error.data = Some(serde_json::Value::Object(data));
+            }
             Self::stamp_reviews_error(
                 error,
                 &self.runner.slug,

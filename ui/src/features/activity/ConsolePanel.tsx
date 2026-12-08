@@ -432,6 +432,10 @@ export function ConsolePanel(props: Props) {
                   const open = () => Boolean(openTurns()[turnId]);
                   const logs = () => [...(turn().log_items ?? [])].sort((left, right) => right.ordinal - left.ordinal);
                   const position = () => turn().ordinal + 1;
+                  const finalState = () => {
+                    const value = turn().metadata?.final_state;
+                    return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : undefined;
+                  };
                   const elapsed = () => elapsedLabel(turn().started_at, clock());
                   const liveLabel = () => {
                     if (liveConnection() === 'idle') return 'NOT LIVE';
@@ -559,6 +563,11 @@ export function ConsolePanel(props: Props) {
                       <Show when={open() && turnSection() === 'progress'}>
                         <section class="turn-progress" aria-label="Task progress">
                           <h3>Progress against your task</h3>
+                          <Show when={finalState()}><article class="progress-entry">
+                            <h4>Turn outcome</h4><p>{String(finalState()?.summary ?? '')}</p>
+                            <Show when={finalState()?.verification}><p>{String(finalState()?.verification)}</p></Show>
+                            <Show when={finalState()?.next_action}><p>Next: {String(finalState()?.next_action)}</p></Show>
+                          </article></Show>
                           <Show when={logs().some(item => item.kind === 'review')} fallback={<p>No model progress review has been recorded yet.</p>}>
                             <For each={logs().filter(item => item.kind === 'review').reverse()}>{item => {
                               const review = () => expandedItems()[item.item_id] ? props.store.repositoryLogItemDetail(item.item_id)?.detail?.review as JsonObject | undefined : undefined;

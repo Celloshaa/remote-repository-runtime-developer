@@ -360,7 +360,10 @@ pub(crate) async fn close_turn_targets(config: &Path, repository: &Path, session
 }
 
 /// Reconcile only recorded ownership against durable Turn state; never infer ownership.
-pub(crate) async fn reconcile_ended_targets(config: &Path) -> Result<()> {
+pub(crate) fn reconcile_ended_targets(config: &Path) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+    // Observer startup can schedule descendant cleanup. Give that recursive
+    // async dependency an explicit Send boundary for the existing runtime.
+    Box::pin(async move {
     // Rediscover the same managed Chrome after a Runner restart; never launch another root.
     let profile = crate::resource_resolver::Resolver::new(config).browser_profile()?.path;
     if profile_roots(&profile)?.is_empty() { return Ok(()); }
@@ -382,6 +385,7 @@ pub(crate) async fn reconcile_ended_targets(config: &Path) -> Result<()> {
     }
     if !failures.is_empty() { bail!("{}", failures.join("; ")); }
     Ok(())
+    })
 }
 
 fn profile_roots(profile: &Path) -> Result<Vec<u32>> {
