@@ -1293,6 +1293,13 @@ pub(crate) fn start_with_correlation(
         .spawn()
         .context("cannot launch managed execution host process")?;
     let pid = child.id();
+    let mut stdin = child
+        .stdin
+        .take()
+        .context("managed execution host process has no stdin")?;
+    // Dropping std::process::Child does not reap it. Keep the existing worker
+    // independent of the call, while collecting its exit on every terminal path.
+    let _reaper = reap_worker(child)?;
     managed_process.assign(pid)?;
     let state = State {
         version: VERSION,
@@ -1317,14 +1324,14 @@ pub(crate) fn start_with_correlation(
         )?;
     }
     let job = job_from_state(&directory, &state, None);
-    let mut stdin = child
-        .stdin
-        .take()
-        .context("managed execution host process has no stdin")?;
     stdin.write_all(command.as_bytes())?;
     drop(stdin);
-    drop(child);
     Ok(Start::Started { job })
+}
+
+fn reap_worker(mut child: std::process::Child) -> Result<std::thread::JoinHandle<std::io::Result<std::process::ExitStatus>>> {
+    std::thread::Builder::new().name("managed-job-exit".into())
+        .spawn(move || child.wait()).context("cannot collect managed execution worker exit")
 }
 
 #[cfg(test)]
@@ -1794,6 +1801,15 @@ pub async fn run_helper(arguments: HelperArguments) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn turn_resources_reaps_finished_worker_without_leaving_zombie() {
+        let child = Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let pid = child.id();
+        assert!(reap_worker(child).unwrap().join().unwrap().unwrap().success());
+        assert!(!Path::new("/proc").join(pid.to_string()).exists());
+    }
 
     #[test]
     fn turn_resources_cleanup_stops_only_recorded_temporary_ended_turn_jobs() {
