@@ -252,6 +252,7 @@
 .console-oracle .turn-progress h3, .console-oracle .turn-outputs h3, .console-oracle .turn-management h3 { font-size:1rem; margin:0 0 14px; }
 .console-oracle .progress-entry { padding:16px; border:1px solid var(--rr-border); border-inline-start:3px solid var(--rr-accent); border-radius:10px; background:var(--rr-surface); margin-bottom:12px; }
 .console-oracle .progress-entry small { color:var(--rr-text-dim); }
+.console-oracle .turn-awareness time, .console-oracle .progress-entry > time { display:block; margin-top:6px; color:var(--rr-text-dim); font-size:.75rem; }
 .console-oracle .progress-entry p, .console-oracle .progress-entry dd { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.65; }
 .console-oracle .progress-entry dt { font-weight:600; text-transform:capitalize; font-size:.8rem; color:var(--rr-text-dim); }
 .console-oracle .progress-entry dd { margin:4px 0 14px; }

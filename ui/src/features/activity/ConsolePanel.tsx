@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
-import { GuidanceConversation } from './GuidancePanel';
+import { GuidanceConversation, relativeAge } from './GuidancePanel';
 import { artifactContentUrl } from '../../api/artifacts';
 import type {
   JsonObject,
@@ -502,6 +502,7 @@ export function ConsolePanel(props: Props) {
                         store={props.store}
                         turn={turn()}
                         active={active()}
+                        now={clock()}
                         onNeedsOwnerInput={count => setGuidanceNeedsOwnerInput(values => {
                           if ((values[turnId] ?? 0) === count) return values;
                           const next = {...values};
@@ -513,8 +514,8 @@ export function ConsolePanel(props: Props) {
                       <Show when={open() && turnSection() === 'overview'}>
                         <section class="turn-progress" aria-label="Task progress">
                           <div class="turn-awareness">
-                            <article><span class="turn-eyebrow">Latest activity</span><p>{logs().find(item => item.kind !== 'review')?.summary ?? 'No tool activity recorded yet.'}</p></article>
-                            <article><span class="turn-eyebrow">Latest model progress</span><p>{logs().find(item => item.kind === 'review')?.summary ?? 'Waiting for the first model review.'}</p></article>
+                            <article><span class="turn-eyebrow">Latest activity</span><Show when={logs().find(item => item.kind !== 'review')} fallback={<p>No tool activity recorded yet.</p>}>{item => <><p>{item().summary}</p><time dateTime={new Date(item().occurred_at).toISOString()} title={exactDateTime(item().occurred_at)}>{relativeAge(item().occurred_at, clock())}</time></>}</Show></article>
+                            <article><span class="turn-eyebrow">Latest model progress</span><Show when={logs().find(item => item.kind === 'review')} fallback={<p>Waiting for the first model review.</p>}>{item => <><p>{item().summary}</p><time dateTime={new Date(item().occurred_at).toISOString()} title={exactDateTime(item().occurred_at)}>{relativeAge(item().occurred_at, clock())}</time></>}</Show></article>
                           </div>
                           <h3>Progress &amp; decisions</h3>
                           <Show when={finalState()}><article class="progress-entry">
@@ -526,7 +527,7 @@ export function ConsolePanel(props: Props) {
                             <For each={logs().filter(item => item.kind === 'review')}>{item => {
                               const review = () => props.store.repositoryLogItemDetail(item.item_id)?.detail?.review as JsonObject | undefined;
                               return <article class="progress-entry" data-status={item.status}>
-                                <small>{exactTime(item.occurred_at)}</small><p>{item.summary}</p>
+                                <time dateTime={new Date(item.occurred_at).toISOString()} title={exactDateTime(item.occurred_at)}>{relativeAge(item.occurred_at, clock())} · {exactTime(item.occurred_at)}</time><p>{item.summary}</p>
                                 <Show when={review()}><div class="review-evidence"><For each={['finding','decision','milestone','verification','blocker','continuation']}>{key =>
                                   <Show when={typeof review()?.[key] === 'string' && String(review()?.[key]).trim()}><section class="evidence-card" data-field={key}><h4>{key}</h4><p>{String(review()?.[key])}</p></section></Show>
                                 }</For></div></Show>
@@ -621,7 +622,7 @@ export function ConsolePanel(props: Props) {
                                             <span class="bullet">•</span>
                                             <span class={`verb ${verb()}`}>{verb()}</span>
                                             <span class="cmd">{command()}</span>
-                                            <span class="time">{exactTime(item.occurred_at)}</span>
+                                            <span class="time" title={exactDateTime(item.occurred_at)}>{relativeAge(item.occurred_at, clock())} · {exactTime(item.occurred_at)}</span>
                                           </div>
                                           <Show when={output()}>
                                             <div class="out">{output()}</div>

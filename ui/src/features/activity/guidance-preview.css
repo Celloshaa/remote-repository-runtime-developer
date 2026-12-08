@@ -57,6 +57,7 @@
 
 .guidance-message strong { font-size: .8rem; }
 .guidance-message p { margin: .2rem 0 0; }
+.guidance-time { display:block; margin-top:.4rem; font-size:.75rem; color:var(--rr-text-dim); }
 .guidance-message p[dir=auto], .guidance-composer textarea[dir=auto], .guidance-reply textarea[dir=auto] { text-align: start; unicode-bidi: plaintext; }
 .guidance-pending {
   justify-self: end;

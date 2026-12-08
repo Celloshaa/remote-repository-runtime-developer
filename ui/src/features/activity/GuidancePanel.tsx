@@ -4,7 +4,17 @@ import type {AppStore} from '../../app/store';
 import type {OpenRepositoryOutputHistoryTurnsItem} from '../../types/contract';
 import './guidance-preview.css';
 
-export function GuidanceConversation(props: {store: AppStore; turn: OpenRepositoryOutputHistoryTurnsItem; active: boolean; onNeedsOwnerInput?: (count: number) => void}) {
+export function relativeAge(at: number, now: number): string {
+  const minutes = Math.max(0, Math.floor((now - at) / 60_000));
+  if (minutes === 0) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} hr ago`;
+  const days = Math.floor(hours / 24);
+  return `${days} ${days === 1 ? 'day' : 'days'} ago`;
+}
+
+export function GuidanceConversation(props: {store: AppStore; turn: OpenRepositoryOutputHistoryTurnsItem; active: boolean; now: number; onNeedsOwnerInput?: (count: number) => void}) {
   const [thread, setThread] = createSignal<GuidanceMessage[]>([]);
   const [text, setText] = createSignal('');
   const [close, setClose] = createSignal(false);
@@ -25,6 +35,7 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
   const needsOwnerInput = createMemo(() => thread().filter(message => message.direction === 'model_to_owner' && message.answer_text === null).length);
   // Refreshes replace message snapshots; render by stable guidance_id so a focused reply textarea is not remounted.
   const guidanceMessageIds = () => thread().map(message => message.guidance_id);
+  const messageTime = (at: number | null | undefined) => at == null ? null : <time class="guidance-time" dateTime={new Date(at).toISOString()} title={new Date(at).toISOString()}>{relativeAge(at, props.now)}</time>;
   createEffect(() => props.onNeedsOwnerInput?.(needsOwnerInput()));
   onCleanup(() => {
     generation++;
@@ -96,7 +107,7 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
         return <Show
           when={message().direction === 'owner_to_model'}
           fallback={<>
-            <div class="guidance-message guidance-model guidance-request"><strong>Model</strong><p dir="auto">{message().owner_text}</p></div>
+            <div class="guidance-message guidance-model guidance-request"><strong>Model</strong><p dir="auto">{message().owner_text}</p>{messageTime(message().created_at)}</div>
             <Show when={message().answer_text !== null} fallback={<Show when={props.active} fallback={<small class="guidance-pending">Waiting for you</small>}>
               <form class="guidance-reply" onSubmit={event => {event.preventDefault(); void reply(message());}}>
                 <textarea
@@ -113,13 +124,13 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
                 </button>
               </form>
             </Show>}>
-              <div class="guidance-message guidance-owner"><strong>You</strong><p dir="auto">{message().answer_text}</p></div>
+              <div class="guidance-message guidance-owner"><strong>You</strong><p dir="auto">{message().answer_text}</p>{messageTime(message().answered_at)}</div>
             </Show>
           </>}
         >
-          <div class="guidance-message guidance-owner"><strong>You</strong><p dir="auto">{message().owner_text}</p><Show when={message().close_after_response}><small>Ask the model to close this Turn after responding</small></Show></div>
+          <div class="guidance-message guidance-owner"><strong>You</strong><p dir="auto">{message().owner_text}</p>{messageTime(message().created_at)}<Show when={message().close_after_response}><small>Ask the model to close this Turn after responding</small></Show></div>
           <Show when={message().answer_text !== null} fallback={<small class="guidance-pending">Waiting for model</small>}>
-            <div class="guidance-message guidance-model"><strong>Model</strong><p dir="auto">{message().answer_text}</p></div>
+            <div class="guidance-message guidance-model"><strong>Model</strong><p dir="auto">{message().answer_text}</p>{messageTime(message().answered_at)}</div>
           </Show>
         </Show>;
       }}</For>

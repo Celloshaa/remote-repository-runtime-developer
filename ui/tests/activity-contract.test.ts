@@ -39,6 +39,24 @@ test('Turn conversation uses available width and scroll alignment clears the sti
   assert.match(layout, /html\s*\{\s*scroll-padding-block-start: calc\(var\(--rr-topbar-height\) \+ 12px\);/);
 });
 
+test('model replies and tool activity show aging timestamps using the existing Console clock', () => {
+  const guidance = readFileSync('ui/src/features/activity/GuidancePanel.tsx', 'utf8');
+  const body = guidance.slice(guidance.indexOf('export function relativeAge('), guidance.indexOf('export function GuidanceConversation('));
+  const js = ts.transpileModule(body, {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
+  const age = new Function('exports', `${js}; return relativeAge;`)({});
+  const now = 10 * 86_400_000;
+  for (const [elapsed, expected] of [[-60_000,'just now'],[0,'just now'],[59_999,'just now'],[60_000,'1 min ago'],[120_000,'2 min ago'],[3_600_000,'1 hr ago'],[86_400_000,'1 day ago'],[172_800_000,'2 days ago']] as const) {
+    assert.equal(age(now-elapsed,now),expected);
+  }
+  const console = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
+  assert.match(console, /now=\{clock\(\)\}/);
+  assert.match(console, /relativeAge\(item\(\)\.occurred_at, clock\(\)\)/);
+  assert.match(console, /relativeAge\(item\.occurred_at, clock\(\)\)/);
+  assert.match(guidance, /messageTime\(message\(\)\.answered_at\)/);
+  assert.match(guidance, /relativeAge\(at, props\.now\)/);
+  assert.doesNotMatch(guidance, /setInterval|new EventSource|new WebSocket/);
+});
+
 test('repository observability exposes Console v4 and one current Handoff without legacy semantic Activity pages', () => {
   const manage = readFileSync('ui/src/pages/ManagePage.tsx', 'utf8');
   assert.match(manage, /\{ id: 'console', label: 'Console' \}/);

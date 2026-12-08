@@ -272,6 +272,7 @@ export interface GuidanceMessage {
   owner_text: string;
   close_after_response: boolean;
   answer_text: string | null;
+  answered_at?: number | null;
   created_at: number;
 }
 
