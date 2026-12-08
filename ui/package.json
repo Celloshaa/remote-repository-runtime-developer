@@ -15,5 +15,5 @@
     "dev": "node scripts/generate-pwa-icons.mjs && vite"
   },
   "type": "module",
-  "version": "2.5.16"
+  "version": "2.5.17"
 }

@@ -232,7 +232,7 @@
 .console-oracle .turn-status[data-status="active"] { color:var(--rr-accent); background:color-mix(in srgb,var(--rr-accent) 9%,var(--rr-surface)); }
 .console-oracle .turn-status[data-status="completed"] { color:var(--rr-ok); background:color-mix(in srgb,var(--rr-ok) 9%,var(--rr-surface)); }
 .console-oracle .turn-status[data-status="failed"] { color:var(--rr-danger); }
-.console-oracle .turn.turn-page { border:0; border-radius:0; background:transparent; box-shadow:none; max-width:76rem; margin:0 auto; overflow:visible; }
+.console-oracle .turn.turn-page { border:0; border-radius:0; background:transparent; box-shadow:none; min-width:0; width:100%; margin:0; overflow:visible; }
 .console-oracle .turn-breadcrumb { display:flex; align-items:center; gap:10px; color:var(--rr-text-dim); font-size:.85rem; margin-bottom:12px; }
 .console-oracle .turn-back { display:inline-flex; align-items:center; min-height:44px; padding:6px 0; border:0; border-radius:4px; background:transparent; color:var(--rr-accent); cursor:pointer; }
 .console-oracle .turn-page-heading { padding:0 0 18px; }
@@ -256,6 +256,15 @@
 .console-oracle .progress-entry dt { font-weight:600; text-transform:capitalize; font-size:.8rem; color:var(--rr-text-dim); }
 .console-oracle .progress-entry dd { margin:4px 0 14px; }
 .console-oracle .progress-entry button { min-height:44px; padding:6px 0; background:transparent; border:0; color:var(--rr-accent); cursor:pointer; }
+.console-oracle .review-evidence { display:grid; gap:12px; min-width:0; }
+.console-oracle .evidence-card { --evidence-color:var(--rr-accent); min-width:0; padding:14px 16px; border:1px solid color-mix(in srgb,var(--evidence-color) 25%,var(--rr-border)); border-inline-start:4px solid var(--evidence-color); border-radius:8px; background:color-mix(in srgb,var(--evidence-color) 7%,var(--rr-surface)); }
+.console-oracle .evidence-card[data-field="decision"] { --evidence-color:#8b5dc4; }
+.console-oracle .evidence-card[data-field="milestone"] { --evidence-color:var(--rr-ok); }
+.console-oracle .evidence-card[data-field="verification"] { --evidence-color:#138c88; }
+.console-oracle .evidence-card[data-field="blocker"] { --evidence-color:var(--rr-warn); }
+.console-oracle .evidence-card[data-field="continuation"] { --evidence-color:#4b79a5; }
+.console-oracle .evidence-card h4 { margin:0 0 8px; font-size:.85rem; text-transform:capitalize; }
+.console-oracle .evidence-card p { margin:0; font-size:.95rem; line-height:1.7; white-space:pre-wrap; overflow-wrap:anywhere; }
 .console-oracle .turn-page .logwindow { height:68dvh; min-height:18rem; max-height:52rem; border:1px solid var(--rr-border); border-radius:10px; }
 .console-oracle .turn-page .entry { padding:14px; margin:10px; border:1px solid var(--rr-border); border-inline-start:3px solid var(--rr-accent); border-radius:8px; background:var(--rr-surface); }
 .console-oracle .turn-page .entry[data-kind="ran"], .console-oracle .turn-page .entry[data-kind="added"] { border-inline-start-color:var(--rr-ok); }

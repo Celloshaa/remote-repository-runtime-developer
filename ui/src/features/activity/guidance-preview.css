@@ -29,7 +29,9 @@
 }
 
 .console-oracle .guidance-conversation {
-  margin: .75rem;
+  margin: 0;
+  width: 100%;
+  box-sizing: border-box;
 }
 
 .guidance-thread {
@@ -39,7 +41,8 @@
 
 .guidance-message {
   width: fit-content;
-  max-width: min(88%, 40rem);
+  max-width: 100%;
+  box-sizing: border-box;
   padding: .65rem .9rem;
   border-radius: .9rem .9rem .9rem .25rem;
   background: var(--rr-surface-raised);

@@ -134,6 +134,7 @@ export function ConsolePanel(props: Props) {
   const [clock, setClock] = createSignal(Date.now());
   let repositoryIdentity = '';
   let selectedIdentity = '';
+  const requestedReviews = new Set<string>();
 
   const repository = () => state.historyRepository;
   const turns = () => repository()?.history.turns ?? [];
@@ -155,6 +156,7 @@ export function ConsolePanel(props: Props) {
     repositoryIdentity = identity;
     setPage(0);
     selectedIdentity = '';
+    requestedReviews.clear();
     setExpandedItems({});
     setExpandedPrompts({});
     setConfirmDeleteTurnId(null);
@@ -171,6 +173,17 @@ export function ConsolePanel(props: Props) {
     if (id) {
       const turn = turns().find(item => item.turn_id === id);
       if (!turn?.hydrated) void loadTurn(id);
+    }
+  });
+
+  createEffect(() => {
+    if (turnSection() !== 'overview') return;
+    const turn = turns().find(item => item.turn_id === selectedTurnId());
+    for (const item of turn?.log_items ?? []) {
+      if (item.kind !== 'review' || !item.detail_available
+        || props.store.repositoryLogItemDetail(item.item_id) || requestedReviews.has(item.item_id)) continue;
+      requestedReviews.add(item.item_id);
+      void props.store.loadRepositoryLogItem(item.item_id);
     }
   });
 
@@ -510,14 +523,16 @@ export function ConsolePanel(props: Props) {
                             <Show when={finalState()?.next_action}><p>Next: {String(finalState()?.next_action)}</p></Show>
                           </article></Show>
                           <Show when={logs().some(item => item.kind === 'review')} fallback={<p>No model progress review has been recorded yet.</p>}>
-                            <For each={logs().filter(item => item.kind === 'review').reverse()}>{item => {
-                              const review = () => expandedItems()[item.item_id] ? props.store.repositoryLogItemDetail(item.item_id)?.detail?.review as JsonObject | undefined : undefined;
+                            <For each={logs().filter(item => item.kind === 'review')}>{item => {
+                              const review = () => props.store.repositoryLogItemDetail(item.item_id)?.detail?.review as JsonObject | undefined;
                               return <article class="progress-entry" data-status={item.status}>
                                 <small>{exactTime(item.occurred_at)}</small><p>{item.summary}</p>
-                                <Show when={review()}><dl><For each={['decision','milestone','verification','blocker','continuation']}>{key =>
-                                  <Show when={typeof review()?.[key] === 'string' && String(review()?.[key]).trim()}><dt>{key}</dt><dd>{String(review()?.[key])}</dd></Show>
-                                }</For></dl></Show>
-                                <button type="button" onClick={() => void toggleDetail(item)}>{review() ? 'Hide evidence' : 'Read decision and evidence'}</button>
+                                <Show when={review()}><div class="review-evidence"><For each={['finding','decision','milestone','verification','blocker','continuation']}>{key =>
+                                  <Show when={typeof review()?.[key] === 'string' && String(review()?.[key]).trim()}><section class="evidence-card" data-field={key}><h4>{key}</h4><p>{String(review()?.[key])}</p></section></Show>
+                                }</For></div></Show>
+                                <Show when={!review() && item.detail_available}>
+                                  <Show when={state.historyDetailLoading.includes(item.item_id)} fallback={<button type="button" onClick={() => void props.store.loadRepositoryLogItem(item.item_id)}>Retry loading evidence</button>}><p role="status">Loading evidence…</p></Show>
+                                </Show>
                               </article>;
                             }}</For>
                           </Show>

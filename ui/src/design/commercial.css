@@ -124,6 +124,7 @@
 }
 
 html {
+  scroll-padding-block-start: calc(var(--rr-topbar-height) + 12px);
   font-size: 14px;
   min-width: 320px;
   background: var(--rr-bg);

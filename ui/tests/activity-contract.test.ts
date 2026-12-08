@@ -12,6 +12,33 @@ function storeFunction(name: string, next: string, bindings: Record<string, unkn
   return new Function(...Object.keys(bindings), `${js}; return ${name};`)(...Object.values(bindings));
 }
 
+test('Turn evidence stays visible newest-first while raw logs retain their own expansion', () => {
+  const source = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
+  const overview = source.slice(source.indexOf('<section class="turn-progress"'), source.indexOf('<div class="bodyhost"'));
+  assert.match(source, /right\.ordinal - left\.ordinal/);
+  assert.match(overview, /logs\(\)\.filter\(item => item\.kind === 'review'\)/);
+  assert.doesNotMatch(overview, /\.reverse\(\)|expandedItems|toggleDetail|Hide evidence|Read decision and evidence/);
+  assert.match(source, /requestedReviews\.has\(item\.item_id\)/);
+  assert.match(source, /requestedReviews\.add\(item\.item_id\);\s+void props\.store\.loadRepositoryLogItem\(item\.item_id\)/);
+  assert.match(overview, /\['finding','decision','milestone','verification','blocker','continuation'\]/);
+  assert.match(overview, /class="evidence-card" data-field=\{key\}/);
+  assert.match(overview, /Retry loading evidence/);
+  assert.match(source, /expanded\(\) \? '− Show less' : '\+ Show more'/);
+  const css = readFileSync('ui/src/features/activity/observability.css', 'utf8');
+  for (const field of ['decision', 'milestone', 'verification', 'blocker', 'continuation']) {
+    assert(css.includes(`.evidence-card[data-field="${field}"]`));
+  }
+});
+
+test('Turn conversation uses available width and scroll alignment clears the sticky header', () => {
+  const css = readFileSync('ui/src/features/activity/guidance-preview.css', 'utf8');
+  assert.match(css, /\.console-oracle \.guidance-conversation\s*\{[^}]*margin: 0;[^}]*width: 100%;[^}]*box-sizing: border-box;/);
+  assert.match(css, /\.guidance-message\s*\{[^}]*max-width: 100%;/);
+  assert.doesNotMatch(css, /min\(88%, 40rem\)/);
+  const layout = readFileSync('ui/src/design/commercial.css', 'utf8');
+  assert.match(layout, /html\s*\{\s*scroll-padding-block-start: calc\(var\(--rr-topbar-height\) \+ 12px\);/);
+});
+
 test('repository observability exposes Console v4 and one current Handoff without legacy semantic Activity pages', () => {
   const manage = readFileSync('ui/src/pages/ManagePage.tsx', 'utf8');
   assert.match(manage, /\{ id: 'console', label: 'Console' \}/);
