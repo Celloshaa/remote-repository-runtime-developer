@@ -1091,6 +1091,15 @@ impl Runtime {
         )
         .await?;
         let mut configured_servers = config.servers.clone();
+        if workspace.branch.is_some() {
+            if let Some(shrimp) = configured_servers.get_mut("shrimp") {
+                let data = shrimp.env.get("DATA_DIR").context("Shrimp DATA_DIR must be explicit")?;
+                let path = Path::new(data);
+                let project = workspace.project_repository.as_deref().context("branch workspace Project root is missing")?;
+                let absolute = if path.is_absolute() { path.to_path_buf() } else { project.join(path) };
+                shrimp.env.insert("DATA_DIR".into(), absolute.to_string_lossy().into_owned());
+            }
+        }
         if workspace.kind == crate::workspace::WorkspaceKind::Ephemeral {
             configured_servers.remove("gitnexus");
             if let Some(shrimp) = configured_servers.get("shrimp") {

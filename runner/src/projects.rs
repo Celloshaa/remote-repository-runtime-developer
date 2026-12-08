@@ -568,8 +568,7 @@ pub fn repository_sync_status(
         None
     };
     let live_leases = leases.leases_by_repository(&repository);
-    let active = crate::host_job::has_running(config_dir, &repository)?
-        || leases.repository_has_active_work(&repository);
+    let active = owner_repository_busy(config_dir, &repository, leases)?;
     let (ahead, behind) = counts
         .map(|(a, b)| (Some(a), Some(b)))
         .unwrap_or((None, None));
@@ -593,8 +592,16 @@ fn owner_repository_busy(
     repository: &Path,
     leases: &LeaseMap,
 ) -> Result<bool, ProjectFailure> {
-    Ok(crate::host_job::has_running(config_dir, repository)?
-        || leases.repository_has_active_work(repository))
+    if crate::host_job::has_running(config_dir, repository)? || leases.repository_has_active_work(repository) {
+        return Ok(true);
+    }
+    for lease in leases.live_leases().into_iter().filter(|lease| lease.project_repository() == repository) {
+        if leases.repository_has_active_work(&lease.canonical_repository)
+            || crate::host_job::has_running(config_dir, &lease.canonical_repository)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn compact_git_context(
@@ -1031,7 +1038,7 @@ pub(crate) fn register_ready_repository(
     repository: &Path,
     leases: &LeaseMap,
 ) -> Result<ManageProjectsOutput, ProjectFailure> {
-    if leases.holds_repository(repository) {
+    if leases.live_leases().iter().any(|lease| lease.project_repository() == repository) {
         return Err(ProjectFailure::ProjectInUse);
     }
     let mut config = RuntimeConfig::load_or_default(config_dir)?;
@@ -1126,8 +1133,11 @@ pub fn manage(
             let current_repository = std::fs::canonicalize(&current.repository)
                 .map_err(|_| ProjectFailure::RepositoryNotFound)?;
             if current_repository != repository
-                && (leases.holds_repository(&current_repository)
-                    || leases.holds_repository(&repository))
+                && (leases.holds_project(&input.project)
+                    || leases.holds_repository(&current_repository)
+                    || leases.holds_repository(&repository)
+                    || crate::workspace::has_managed_branches(config_dir, &current_repository)?
+                    || crate::workspace::has_managed_branches(config_dir, &repository)?)
             {
                 return Err(ProjectFailure::ProjectInUse);
             }
@@ -1160,7 +1170,8 @@ pub fn manage(
                 .ok_or(ProjectFailure::ProjectNotFound)?;
             let repository = std::fs::canonicalize(&current.repository)
                 .map_err(|_| ProjectFailure::RepositoryNotFound)?;
-            if leases.holds_repository(&repository) || leases.holds_project(&input.project) {
+            if leases.holds_repository(&repository) || leases.holds_project(&input.project)
+                || crate::workspace::has_managed_branches(config_dir, &repository)? {
                 return Err(ProjectFailure::ProjectInUse);
             }
             config.projects.remove(&input.project);
@@ -1782,7 +1793,7 @@ pub async fn create_ready_repository(
             repository
         }
     };
-    if leases.holds_repository(&repository) {
+    if leases.live_leases().iter().any(|lease| lease.project_repository() == repository) {
         return Err(ProjectFailure::ProjectInUse);
     }
     {
@@ -2105,7 +2116,7 @@ fn refresh_reused_clone(
         &["fetch", "--prune", "origin"],
         "existing clone fetch",
     )?;
-    if leases.holds_repository(repository) {
+    if leases.live_leases().iter().any(|lease| lease.project_repository() == repository) {
         return Ok(());
     }
     let dirty = product_git_output(
@@ -2335,7 +2346,7 @@ pub fn pull_repository(
     leases: &LeaseMap,
 ) -> Result<ManageProjectsOutput, ProjectFailure> {
     let repository = project_repository_for_git(config_dir, &input.project)?;
-    if leases.holds_repository(&repository) {
+    if leases.live_leases().iter().any(|lease| lease.project_repository() == repository) {
         return Err(ProjectFailure::ProjectInUse);
     }
     let dirty = product_git_output(
@@ -2412,8 +2423,7 @@ pub fn push_repository(
             "safe publication requires a clean worktree and never auto-commits local changes",
         ));
     }
-    let active = crate::host_job::has_running(config_dir, &repository)?
-        || leases.repository_has_active_work(&repository);
+    let active = owner_repository_busy(config_dir, &repository, leases)?;
     if active {
         return Err(invalid(
             "safe publication requires active repository work and managed executions to finish",
@@ -2602,7 +2612,7 @@ fn fetch_exact_commit(
     if head != sha {
         let canonical =
             std::fs::canonicalize(repository).map_err(|_| ProjectFailure::RepositoryNotFound)?;
-        if leases.holds_repository(&canonical) {
+        if leases.live_leases().iter().any(|lease| lease.project_repository() == canonical) {
             return Err(ProjectFailure::ProjectInUse);
         }
         git_run(
@@ -2630,7 +2640,8 @@ fn ensure_materialized_project(
             }
             if current
                 .as_ref()
-                .is_some_and(|path| leases.holds_repository(path))
+                .is_some_and(|path| leases.live_leases().iter().any(|lease| lease.project_repository() == path)
+                    || crate::workspace::has_managed_branches(config_dir, path).unwrap_or(true))
             {
                 return Err(ProjectFailure::ProjectInUse);
             }
@@ -3415,6 +3426,31 @@ mod tests {
                 .contains(sentinel)
         );
 
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn branch_workspace_preserved_roots_block_project_removal_and_reassignment() {
+        let root = std::env::temp_dir().join(format!("developer-branch-project-{}", uuid::Uuid::new_v4()));
+        let repository = root.join("repo");
+        let alternate = root.join("alternate");
+        std::fs::create_dir_all(&repository).unwrap();
+        std::fs::create_dir_all(&alternate).unwrap();
+        git_run(&repository, &["init", "--quiet", "--initial-branch=main"], "fixture init").unwrap();
+        git_run(&repository, &["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "--quiet", "--allow-empty", "-m", "Fixture"], "fixture commit").unwrap();
+        std::fs::write(root.join("runtime.json"), serde_json::to_vec(&serde_json::json!({
+            "projects":{"Project":{"repository":repository}}
+        })).unwrap()).unwrap();
+        let branch = crate::workspace::repository_branch(&root, "Project", &repository, Some("feature/preserved"), Some("main")).unwrap();
+        let leases = LeaseMap::default();
+        assert!(leases.live_leases().is_empty());
+        for args in [serde_json::json!({"action":"delete","project":"Project"}),
+            serde_json::json!({"action":"set_working_dirs","project":"Project","working_dirs":[alternate]})] {
+            assert!(matches!(manage(&root, serde_json::from_value(args).unwrap(), &leases), Err(ProjectFailure::ProjectInUse)));
+        }
+        assert!(matches!(ensure_materialized_project(&root, "Project", &alternate, &leases), Err(ProjectFailure::ProjectInUse)));
+        assert!(branch.root.exists());
+        assert_eq!(RuntimeConfig::load(&root).unwrap().projects["Project"].repository, repository.to_string_lossy());
         std::fs::remove_dir_all(root).unwrap();
     }
 

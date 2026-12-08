@@ -7314,7 +7314,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Open one already-registered repository on an explicitly selected Runner and start exactly one Turn for this user interaction. The calling model MUST explicitly copy the current user message into user_prompt; ChatGPT does not supply it automatically. user_prompt is the sole product-level prompt ingress and is persisted immediately in the repository-scoped Conversation before any tool action. The response returns the current Handoff once, a bounded newest-first repository_artifacts page of registered Artifact descriptors with local-first access metadata, current Conversation context, newest 10 Turn headers with only the active Turn hydrated to its latest 20 compact log rows, and non-empty live execution awareness. Older registered Artifacts are paged directly with top-level query_history(scope=repository, view=artifacts); no discover_tools step or Prompt/Log hydration is required. Prefer local_path/local_url on the current Runner and use online_url only for remote access. Raw host conversation identifiers are never stored or exposed. Conversation identity persists independently of leases. Generic hosts must explicitly reuse conversation_id; ChatGPT uses host metadata, never a model-copied session identifier. On every open, repository-owned .developer/PROJECT_POLICY.md is read afresh and supplied as advisory repository policy alongside configured project instructions; it does not override system or developer instructions.",
+      "description": "Open one already-registered repository on an explicitly selected Runner and start exactly one Turn for this user interaction. The calling model MUST explicitly copy the current user message into user_prompt; ChatGPT does not supply it automatically. user_prompt is the sole product-level prompt ingress and is persisted immediately in the repository-scoped Conversation before any tool action. The response returns the current Handoff once, a bounded newest-first repository_artifacts page of registered Artifact descriptors with local-first access metadata, current Conversation context, newest 10 Turn headers with only the active Turn hydrated to its latest 20 compact log rows, and non-empty live execution awareness. Older registered Artifacts are paged directly with top-level query_history(scope=repository, view=artifacts); no discover_tools step or Prompt/Log hydration is required. Prefer local_path/local_url on the current Runner and use online_url only for remote access. Raw host conversation identifiers are never stored or exposed. Conversation identity persists independently of leases. Generic hosts must explicitly reuse conversation_id; ChatGPT uses host metadata, never a model-copied session identifier. On every open, repository-owned .developer/PROJECT_POLICY.md is read afresh and supplied as advisory repository policy alongside configured project instructions; it does not override system or developer instructions. An explicit branch uses a stable exclusive linked-worktree Workspace; different branches may work concurrently. Project policy and Shrimp remain shared; Turn/Handoff/history are Workspace-scoped. Missing branches require base_ref; no implicit Git integration or deployment occurs.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -7357,6 +7357,18 @@
             "maxLength": 160,
             "minLength": 1,
             "type": "string"
+          },
+          "branch": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Explicit local Git branch bound to one exclusive Workspace. Omit for legacy repository behavior."
+          },
+          "base_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Explicit local ref/commit used only to create a missing branch. Never inferred or fetched. Invalid without branch or for an existing local branch."
           }
         },
         "required": [
@@ -7878,6 +7890,10 @@
           },
           "workspace_kind": {
             "const": "repository"
+          },
+          "branch": {
+            "type": "string",
+            "description": "The explicitly assigned Git branch, when requested."
           }
         },
         "required": [

@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
@@ -26,6 +27,8 @@ pub(crate) struct Workspace {
     pub id: String,
     pub kind: WorkspaceKind,
     pub root: PathBuf,
+    pub branch: Option<String>,
+    pub project_repository: Option<PathBuf>,
     pub project: Option<String>,
     pub source_identity: Option<String>,
     pub title: String,
@@ -34,6 +37,16 @@ pub(crate) struct Workspace {
 }
 
 impl Workspace {
+    pub(crate) fn verify_branch(&self) -> Result<()> {
+        if let Some(expected) = &self.branch {
+            let actual = git(&self.root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+            if &actual != expected {
+                bail!("branch workspace is bound to {expected:?}, but is on {actual:?}; restore the assigned branch or reopen before further mutation");
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn is_repository(&self) -> bool {
         self.kind == WorkspaceKind::Repository
     }
@@ -101,7 +114,9 @@ pub(crate) fn repository(config_dir: &Path, project: &str, root: &Path) -> Resul
     Ok(Workspace {
         id: repository_workspace_id(project, project_config)?,
         kind: WorkspaceKind::Repository,
-        root: canonical,
+        root: canonical.clone(),
+        branch: None,
+        project_repository: Some(canonical),
         project: Some(project.to_string()),
         source_identity: Some(project.to_string()),
         title: project.to_string(),
@@ -117,6 +132,112 @@ fn managed_ephemeral_root(config_dir: &Path, id: &str) -> Result<PathBuf> {
         .path
         .join(id)
         .join("root"))
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<String> {
+    let output = Command::new("git").current_dir(root).args(args).output()?;
+    if !output.status.success() {
+        bail!("Git workspace operation failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
+fn common_directory(root: &Path) -> Result<PathBuf> {
+    Ok(fs::canonicalize(git(root, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?)?)
+}
+
+pub(crate) fn branch_workspace_id(project_id: &str, branch: &str) -> String {
+    format!("repository-branch-{}", sha256_hex(format!("{project_id}\0{branch}").as_bytes()))
+}
+
+pub(crate) fn requested_id(workspace: &Workspace, branch: Option<&str>) -> String {
+    match branch {
+        Some(branch) if git(&workspace.root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok().as_deref() != Some(branch) => branch_workspace_id(&workspace.id, branch),
+        _ => workspace.id.clone(),
+    }
+}
+
+fn worktrees(root: &Path) -> Result<Vec<(PathBuf, Option<String>)>> {
+    let output = git(root, &["worktree", "list", "--porcelain", "-z"])?;
+    let mut result = Vec::new();
+    for field in output.split('\0') {
+        if let Some(path) = field.strip_prefix("worktree ") {
+            result.push((PathBuf::from(path), None));
+        } else if let Some(branch) = field.strip_prefix("branch refs/heads/") {
+            if let Some(entry) = result.last_mut() {
+                entry.1 = Some(branch.to_owned());
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn validate_branch_root(project: &Path, root: &Path, branch: &str) -> Result<()> {
+    if fs::canonicalize(root)? != root || common_directory(root)? != common_directory(project)? {
+        bail!("managed branch worktree does not match the registered Project Git repository");
+    }
+    if git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])? != branch {
+        bail!("managed worktree is not on its assigned branch {branch:?}; no automatic repair was performed");
+    }
+    Ok(())
+}
+
+/// Native linked worktrees preserve dirty state and remain registered after lease close.
+pub(crate) fn repository_branch(config_dir: &Path, project: &str, root: &Path, branch: Option<&str>, base_ref: Option<&str>) -> Result<Workspace> {
+    let mut workspace = repository(config_dir, project, root)?;
+    let Some(branch) = branch else {
+        if base_ref.is_some() { bail!("base_ref requires an explicit branch"); }
+        return Ok(workspace);
+    };
+    if git(root, &["check-ref-format", "--branch", branch])? != branch {
+        bail!("branch must be an exact local branch name");
+    }
+    let reference = format!("refs/heads/{branch}");
+    let exists = Command::new("git").current_dir(root).args(["show-ref", "--verify", "--quiet", &reference]).status()?.success();
+    if exists && base_ref.is_some() { bail!("base_ref is only valid when creating a missing local branch"); }
+    if !exists && base_ref.is_none() { bail!("missing local branch {branch:?} requires an explicit base_ref"); }
+    workspace.branch = Some(branch.to_owned());
+    if git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok().as_deref() == Some(branch) {
+        return Ok(workspace);
+    }
+    workspace.id = branch_workspace_id(&workspace.id, branch);
+    let managed = managed_ephemeral_root(config_dir, &workspace.id)?;
+    for (path, checked_out) in worktrees(root)? {
+        if checked_out.as_deref() == Some(branch) && fs::canonicalize(&path).ok().as_ref() != Some(&managed) {
+            bail!("branch {branch:?} is already checked out in another Git worktree; it will not be taken over");
+        }
+    }
+    if managed.exists() {
+        validate_branch_root(root, &managed, branch)?;
+    } else {
+        fs::create_dir_all(managed.parent().context("managed workspace parent missing")?)?;
+        let destination = managed.to_str().context("managed worktree path is not UTF-8")?;
+        if exists {
+            git(root, &["worktree", "add", destination, branch])?;
+        } else {
+            let base = base_ref.expect("missing branch base checked above");
+            let remote_refs = git(root, &["for-each-ref", "--format=%(refname)", "refs/remotes"])?;
+            let matches: Vec<_> = remote_refs.lines().filter(|name| name.ends_with(&format!("/{branch}"))).collect();
+            if !matches.is_empty() && !matches.iter().any(|name| *name == base || name.strip_prefix("refs/remotes/") == Some(base)) {
+                bail!("remote-tracking branch {branch:?} exists; supply that remote-tracking ref explicitly as base_ref");
+            }
+            let commit = git(root, &["rev-parse", "--verify", "--end-of-options", &format!("{base}^{{commit}}")])?;
+            git(root, &["worktree", "add", "-b", branch, destination, &commit])?;
+        }
+        validate_branch_root(root, &managed, branch)?;
+    }
+    workspace.root = managed;
+    Ok(workspace)
+}
+
+pub(crate) fn has_managed_branches(config_dir: &Path, root: &Path) -> Result<bool> {
+    if !root.join(".git").exists() { return Ok(false); }
+    let state = crate::resource_resolver::Resolver::new(config_dir).workspaces_state()?.path;
+    Ok(worktrees(root)?.into_iter().any(|(path, _)| {
+        path.file_name().is_some_and(|name| name == "root")
+            && path.parent().is_some_and(|parent| parent.parent() == Some(state.as_path())
+                && parent.file_name().and_then(|id| id.to_str()).is_some_and(|id| id.starts_with("repository-branch-") && validate_id(id).is_ok()))
+    }))
 }
 
 const EPHEMERAL_WORKSPACE_FREE_SPACE_RESERVE_BYTES: u64 = 1024 * 1024 * 1024;
@@ -246,6 +367,8 @@ fn ephemeral_from_entry(
         id: id.to_string(),
         kind: WorkspaceKind::Ephemeral,
         root,
+        branch: None,
+        project_repository: None,
         project: None,
         source_identity: None,
         title: entry.title.clone(),
@@ -404,7 +527,24 @@ pub(crate) fn id_for_root(config_dir: &Path, root: &Path) -> Result<String> {
             matched = Some(repository_workspace_id(project, entry)?);
         }
     }
-    matched.context("workspace root is not registered")
+    if let Some(id) = matched { return Ok(id); }
+    let state = crate::resource_resolver::Resolver::new(config_dir).workspaces_state()?.path;
+    if canonical.file_name().is_some_and(|name| name == "root") {
+        if let Some(parent) = canonical.parent().filter(|parent| parent.parent() == Some(state.as_path())) {
+            if let Some(id) = parent.file_name().and_then(|id| id.to_str()).filter(|id| id.starts_with("repository-branch-")) {
+                validate_id(id)?;
+                let branch = git(&canonical, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+                for (project, entry) in &config.projects {
+                    if branch_workspace_id(&repository_workspace_id(project, entry)?, &branch) == id {
+                        let project_root = fs::canonicalize(&entry.repository)?;
+                        validate_branch_root(&project_root, &canonical, &branch)?;
+                        return Ok(id.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    bail!("workspace root is not registered")
 }
 
 pub(crate) fn state_key(config_dir: &Path, root: &Path) -> Result<String> {
@@ -427,6 +567,74 @@ mod tests {
         ));
         fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    #[test]
+    fn branch_workspace_worktrees_validate_identity_refs_and_preserved_state() {
+        let root = fixture();
+        let config_dir = root.join("config");
+        let project_root = root.join("project");
+        fs::create_dir_all(&project_root).unwrap();
+        let run = |root: &Path, args: &[&str]| {
+            let output = Command::new("git").current_dir(root)
+                .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost"])
+                .args(args).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        run(&project_root, &["init", "--quiet", "--initial-branch=main"]);
+        run(&project_root, &["commit", "--quiet", "--allow-empty", "-m", "Fixture"]);
+        let mut config = RuntimeConfig::default();
+        config.projects.insert("Project".into(), ProjectConfig {
+            repository: project_root.to_string_lossy().into_owned(), workspace_id: None,
+            visible: true, instructions: String::new(), execution_target: None,
+        });
+        config.save(&config_dir).unwrap();
+        let legacy = repository(&config_dir, "Project", &project_root).unwrap();
+        let canonical = repository_branch(&config_dir, "Project", &project_root, Some("main"), None).unwrap();
+        assert_eq!(legacy.id, canonical.id);
+        assert_eq!(legacy.root, canonical.root);
+        for (branch, base) in [("missing", None), ("missing", Some("not-a-ref")), ("../escape", Some("main")), ("main", Some("main")), ("@{-1}", Some("main"))] {
+            assert!(repository_branch(&config_dir, "Project", &project_root, Some(branch), base).is_err(), "{branch:?} {base:?}");
+        }
+        assert!(repository_branch(&config_dir, "Project", &project_root, None, Some("main")).is_err());
+        fs::write(project_root.join("inherited.txt"), "canonical dirty").unwrap();
+        let a = repository_branch(&config_dir, "Project", &project_root, Some("feature/a"), Some("main")).unwrap();
+        assert!(!a.root.join("inherited.txt").exists());
+        assert_ne!(a.id, legacy.id);
+        assert!(!a.root.to_string_lossy().contains("feature/a"));
+        assert_eq!(id_for_root(&config_dir, &a.root).unwrap(), a.id);
+        assert_eq!(id_for_root(&config_dir, &legacy.root).unwrap(), legacy.id);
+        fs::write(a.root.join("dirty.txt"), "preserved").unwrap();
+        let reopened = repository_branch(&config_dir, "Project", &project_root, Some("feature/a"), None).unwrap();
+        assert_eq!(reopened.id, a.id);
+        assert_eq!(reopened.root, a.root);
+        assert_eq!(fs::read_to_string(reopened.root.join("dirty.txt")).unwrap(), "preserved");
+        assert_eq!(common_directory(&a.root).unwrap(), common_directory(&project_root).unwrap());
+        assert!(has_managed_branches(&config_dir, &project_root).unwrap());
+        // Existing local branches and externally checked-out branches are not reinterpreted.
+        assert!(repository_branch(&config_dir, "Project", &project_root, Some("feature/a"), Some("main")).is_err());
+        let external = root.join("external");
+        run(&project_root, &["worktree", "add", "-b", "external", external.to_str().unwrap(), "main"]);
+        assert!(repository_branch(&config_dir, "Project", &project_root, Some("external"), None).is_err());
+        run(&project_root, &["update-ref", "refs/remotes/origin/remote-only", "HEAD"]);
+        assert!(repository_branch(&config_dir, "Project", &project_root, Some("remote-only"), Some("main")).is_err());
+        repository_branch(&config_dir, "Project", &project_root, Some("remote-only"), Some("origin/remote-only")).unwrap();
+        // A preserved deterministic root on the wrong branch is never silently repaired.
+        run(&a.root, &["checkout", "-b", "drift"]);
+        assert!(a.verify_branch().is_err());
+        assert!(repository_branch(&config_dir, "Project", &project_root, Some("feature/a"), None).is_err());
+        assert!(id_for_root(&config_dir, &a.root).is_err());
+        run(&a.root, &["checkout", "feature/a"]);
+        // Even a matching branch name cannot substitute a different Git common directory.
+        let wrong_id = branch_workspace_id(&legacy.id, "wrong-common");
+        let wrong = managed_ephemeral_root(&config_dir, &wrong_id).unwrap();
+        fs::create_dir_all(&wrong).unwrap();
+        run(&wrong, &["init", "--quiet", "--initial-branch=wrong-common"]);
+        run(&wrong, &["commit", "--quiet", "--allow-empty", "-m", "Other repository"]);
+        assert!(repository_branch(&config_dir, "Project", &project_root, Some("wrong-common"), Some("main")).is_err());
+        assert!(id_for_root(&config_dir, &wrong).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

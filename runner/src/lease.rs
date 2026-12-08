@@ -218,6 +218,10 @@ pub struct Lease {
 }
 
 impl Lease {
+    pub(crate) fn project_repository(&self) -> &Path {
+        self.workspace.project_repository.as_deref().unwrap_or(&self.canonical_repository)
+    }
+
     pub fn new(
         token: String,
         workspace: crate::workspace::Workspace,
@@ -331,15 +335,31 @@ pub enum InsertRefusal {
 pub enum RepositoryInsert {
     Inserted,
     Existing(Arc<Lease>),
+    InUse,
 }
 
 #[derive(Default)]
 pub struct LeaseMap {
     entries: Mutex<HashMap<String, Arc<Lease>>>,
     work_claims: Arc<Mutex<HashMap<PathBuf, RepositoryWorkClaim>>>,
+    shrimp_calls: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl LeaseMap {
+    pub(crate) fn shrimp_guard(&self, project: &Path) -> Arc<tokio::sync::Mutex<()>> {
+        self.shrimp_calls.lock().unwrap_or_else(|e| e.into_inner())
+            .entry(project.to_path_buf()).or_default().clone()
+    }
+
+    pub(crate) fn repository_owner_conflict(&self, project: &Path, workspace: &str, branch: Option<&str>, owner: Option<&str>) -> bool {
+        self.entries().values().any(|entry| {
+            let same = entry.workspace.id == workspace
+                || (branch.is_some() && entry.project_repository() == project && entry.workspace.branch.as_deref() == branch);
+            same && (branch.is_some() || entry.workspace.branch.is_some())
+                && !(entry.conversation_matches(owner) && entry.workspace.branch.as_deref() == branch)
+        })
+    }
+
     fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Lease>>> {
         self.entries
             .lock()
@@ -466,6 +486,15 @@ impl LeaseMap {
 
     pub fn insert_repository(&self, lease: Arc<Lease>) -> RepositoryInsert {
         let mut entries = self.entries();
+        if entries.values().any(|entry| {
+            let same = entry.workspace.id == lease.workspace.id
+                || (lease.workspace.branch.is_some() && entry.project_repository() == lease.project_repository()
+                    && entry.workspace.branch == lease.workspace.branch);
+            same && (entry.workspace.branch.is_some() || lease.workspace.branch.is_some())
+                && !(entry.conversation_matches(lease.conversation_owner_hash.as_deref()) && entry.workspace.branch == lease.workspace.branch)
+        }) {
+            return RepositoryInsert::InUse;
+        }
         if let Some(existing) = entries
             .values()
             .find(|entry| {
