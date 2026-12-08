@@ -386,8 +386,9 @@ mod tests {
             instructions.contains("register it with manage_artifacts before Turn finalization")
         );
         assert!(instructions.contains("exact live lease/work_session/turn_id"));
-        assert!(instructions.contains("staging only those Turn-owned document paths"));
-        assert!(instructions.contains("verifying the tracking remote contains the commit"));
-        assert!(instructions.contains("preserve local work and report the exact blocker"));
+        assert!(instructions.contains("Finalize/close never publish Git"));
+        assert!(instructions.contains("Review Handoff and Onboarding every Turn"));
+        assert!(!instructions.contains("staging only those Turn-owned document paths"));
+        assert!(!instructions.contains("verifying the tracking remote contains the commit"));
     }
 }
