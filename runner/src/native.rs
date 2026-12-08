@@ -3770,7 +3770,7 @@ async fn manage_execution(
                 colab_offload_enabled,
                 run.idempotency_key.as_deref(),
                 current_managed_job_correlation().map(|mut owner| {
-                    owner.turn_scoped = run.lifetime != Some(crate::contract::ManageExecutionInputRunLifetime::Service);
+                    owner.turn_scoped = owner.turn_id.is_some();
                     owner
                 }),
             ) {

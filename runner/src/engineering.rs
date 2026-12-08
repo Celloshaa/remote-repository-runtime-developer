@@ -4,8 +4,10 @@ use serde_json::Value;
 
 const BOOTSTRAP: &str = "Developer engineering kernel: current user requirements, repository authorities, and verified provider/protocol evidence govern. For nontrivial changes, use evidence before mutation. Keep Shrimp as task-state authority. Preserve user work and credentials, keep unsupported constraints explicit, and run appropriate verification before completion.";
 
+const CONTINUITY: &str = "Repository continuity: on the first Turn of each new conversation, read the full current Handoff and Onboarding returned by open_repository before normal work. Review both each Turn through the existing handoff_delta; update changed facts and truthfully mark unchanged when no update is needed. Handoff continuity must explain the owner objective/constraints, actual source/runtime state, accepted and pending decisions, exact file/commit/run/artifact evidence, failures, remaining work and concrete resumption steps. Onboarding holds stable product/users/domain/glossary, architecture/context/interfaces/data/security, development/delivery/operations and history/decision references. Use arc42 coverage and Diataxis tutorial/how-to/reference/explanation organization where relevant, without duplicating whole source files or inventing facts. Semantic reviews explain what advanced against the task, why, evidence and next action. These documents are one repository history authority; never create a second competing copy or make document maintenance a prerequisite for terminalizing a Turn.";
+
 pub fn bootstrap_instructions(project: &str, mandatory_skill: &str) -> String {
-    [BOOTSTRAP, mandatory_skill.trim(), project.trim()]
+    [BOOTSTRAP, CONTINUITY, mandatory_skill.trim(), project.trim()]
         .into_iter()
         .filter(|section| !section.is_empty())
         .collect::<Vec<_>>()

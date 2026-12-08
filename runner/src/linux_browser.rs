@@ -364,7 +364,7 @@ pub(crate) async fn reconcile_ended_targets(config: &Path) -> Result<()> {
     // Rediscover the same managed Chrome after a Runner restart; never launch another root.
     let profile = crate::resource_resolver::Resolver::new(config).browser_profile()?.path;
     if profile_roots(&profile)?.is_empty() { return Ok(()); }
-    existing_endpoint(config).await?;
+    if state().lock().await.is_none() { existing_endpoint(config).await?; }
     let mut current = state().lock().await;
     let Some(browser) = current.as_mut() else { return Ok(()); };
     reconnect(browser).await?;

@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: fc68878517bb65965481636b8bc9871c691f584a8eccfd7e5b538180c34b156a
+// sha256: 3f64d32351f30424bea12d383be6a6c0839b96dfb7781f68df1e072aa313f207
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,8 +52,8 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "fc68878517bb65965481636b8bc9871c691f584a8eccfd7e5b538180c34b156a";
-pub const RELEASE_VERSION: &str = "2.5.14";
+    "3f64d32351f30424bea12d383be6a6c0839b96dfb7781f68df1e072aa313f207";
+pub const RELEASE_VERSION: &str = "2.5.15";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
@@ -223,7 +223,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "2.5.14"
+      "version": "2.5.15"
     }
   },
   "cacheScope": "private",
@@ -231,14 +231,14 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "fc68878517bb65965481636b8bc9871c691f584a8eccfd7e5b538180c34b156a",
+        "contract_sha256": "3f64d32351f30424bea12d383be6a6c0839b96dfb7781f68df1e072aa313f207",
         "mcp_revision": "2026-07-28",
-        "release_version": "2.5.14"
+        "release_version": "2.5.15"
       }
     },
     "tools": {}
   },
-  "instructions": "An active Developer Turn is a continuous working session. Use review.owner_input_requests for owner communication within that Turn, repeatedly as needed. Owner replies continue the same Turn. Continue independent work while waiting; wait only when the reply is the sole remaining dependency. Do not send a final answer or finalize merely to request input. Developer is local-first. Use discover_tools; search runner_memory. Open exact user_prompt/interaction_id/turn_id. close_repository releases. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files=Turn Artifacts: register it with manage_artifacts before Turn finalization with exact live lease/work_session/turn_id; not source/tests/config/migrations/cache/temp. Use local_url/online_url; HTML/static get_preview(path) after register. External hosting only if owner explicitly asks. staging only those Turn-owned document paths;verifying the tracking remote contains the commit; preserve local work and report the exact blocker.",
+  "instructions": "An active Developer Turn is a continuous working session. Use review.owner_input_requests for owner communication within that Turn, repeatedly as needed. Owner replies continue the same Turn. Continue independent work while waiting; wait only when the reply is the sole remaining dependency. Do not send a final answer or finalize merely to request input. Developer is local-first. Use discover_tools; search runner_memory. Open exact user_prompt/interaction_id/turn_id. close_repository releases. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files=Turn Artifacts: register it with manage_artifacts before Turn finalization with exact live lease/work_session/turn_id; not source/tests/config/migrations/cache/temp. Use local_url/online_url; HTML/static get_preview(path) after register. External hosting only if owner explicitly asks. Preserve local work. Finalize/close never publish Git source. Review repository Handoff continuity and Onboarding every Turn via handoff_delta; update changed facts or truthfully report unchanged. Read both fully on the first Turn of each new conversation. Semantic reviews explain concrete task advancement, evidence, decisions, remaining work and next action. Managed temporary work defaults to Turn lifetime; persistent deployed services use their explicit lifecycle. A live job does not lock unrelated repository work.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -4522,6 +4522,10 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                   "maxItems": 32,
                   "type": "array"
                 },
+                "continuity": {
+                  "description": "Comprehensive current Handoff Markdown: objective and constraints, implementation/environment state, decisions, exact evidence references, failures, open work and executable continuation. Review every Turn; update changed facts without secrets or invented evidence.",
+                  "type": "string"
+                },
                 "current_state": {
                   "maxLength": 2400,
                   "minLength": 1,
@@ -4540,6 +4544,10 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                   },
                   "maxItems": 32,
                   "type": "array"
+                },
+                "onboarding": {
+                  "description": "Repository Onboarding Markdown: product/users/domain/glossary, architecture/context/interfaces/data/security, development/delivery/operations, history/decisions and authoritative references. Review every Turn and update changed facts; stable knowledge separate from current work.",
+                  "type": "string"
                 },
                 "relevant_artifacts": {
                   "items": {
@@ -5632,6 +5640,10 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               "maxItems": 32,
               "type": "array"
             },
+            "continuity": {
+              "description": "Comprehensive current Handoff Markdown: objective and constraints, implementation/environment state, decisions, exact evidence references, failures, open work and executable continuation. Review every Turn; update changed facts without secrets or invented evidence.",
+              "type": "string"
+            },
             "current_state": {
               "maxLength": 2400,
               "minLength": 1,
@@ -5650,6 +5662,10 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               },
               "maxItems": 32,
               "type": "array"
+            },
+            "onboarding": {
+              "description": "Repository Onboarding Markdown: product/users/domain/glossary, architecture/context/interfaces/data/security, development/delivery/operations, history/decisions and authoritative references. Review every Turn and update changed facts; stable knowledge separate from current work.",
+              "type": "string"
             },
             "relevant_artifacts": {
               "items": {
@@ -5875,6 +5891,10 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               "maxItems": 32,
               "type": "array"
             },
+            "continuity": {
+              "description": "Comprehensive current Handoff Markdown: objective and constraints, implementation/environment state, decisions, exact evidence references, failures, open work and executable continuation. Review every Turn; update changed facts without secrets or invented evidence.",
+              "type": "string"
+            },
             "current_state": {
               "maxLength": 2400,
               "minLength": 1,
@@ -5893,6 +5913,10 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               },
               "maxItems": 32,
               "type": "array"
+            },
+            "onboarding": {
+              "description": "Repository Onboarding Markdown: product/users/domain/glossary, architecture/context/interfaces/data/security, development/delivery/operations, history/decisions and authoritative references. Review every Turn and update changed facts; stable knowledge separate from current work.",
+              "type": "string"
             },
             "relevant_artifacts": {
               "items": {
@@ -6169,6 +6193,10 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               "maxItems": 32,
               "type": "array"
             },
+            "continuity": {
+              "description": "Comprehensive current Handoff Markdown: objective and constraints, implementation/environment state, decisions, exact evidence references, failures, open work and executable continuation. Review every Turn; update changed facts without secrets or invented evidence.",
+              "type": "string"
+            },
             "current_state": {
               "maxLength": 2400,
               "minLength": 1,
@@ -6187,6 +6215,10 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               },
               "maxItems": 32,
               "type": "array"
+            },
+            "onboarding": {
+              "description": "Repository Onboarding Markdown: product/users/domain/glossary, architecture/context/interfaces/data/security, development/delivery/operations, history/decisions and authoritative references. Review every Turn and update changed facts; stable knowledge separate from current work.",
+              "type": "string"
             },
             "relevant_artifacts": {
               "items": {
@@ -6730,11 +6762,15 @@ pub struct CloseRepositoryInputHandoffDelta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_state: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_actions: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onboarding: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relevant_artifacts: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -7005,11 +7041,15 @@ pub struct FinalizeTurnInputHandoffDelta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_state: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_actions: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onboarding: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relevant_artifacts: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -7303,11 +7343,15 @@ pub struct InvokeInputHandoffDelta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_state: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_actions: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onboarding: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relevant_artifacts: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -11345,9 +11389,13 @@ pub struct OpenRepositoryOutputHandoff {
     pub blockers: Vec<String>,
     pub changed_areas: Vec<String>,
     pub completed: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuity: Option<String>,
     pub current_state: String,
     pub goal: String,
     pub next_actions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onboarding: Option<String>,
     pub relevant_artifacts: Vec<String>,
     pub verification: Vec<String>,
 }
@@ -12345,6 +12393,15 @@ pub enum ManageExecutionInputRunAction {
     Run,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageExecutionInputRunLifetime {
+    #[default]
+    #[serde(rename = "turn")]
+    Turn,
+    #[serde(rename = "service")]
+    Service,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ManageExecutionInputRun {
@@ -12352,6 +12409,8 @@ pub struct ManageExecutionInputRun {
     pub command: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifetime: Option<ManageExecutionInputRunLifetime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<i64>,
 }
@@ -14016,8 +14075,8 @@ pub enum VersionResponseMcpRevision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VersionResponseReleaseVersion {
     #[default]
-    #[serde(rename = "2.5.14")]
-    V2514,
+    #[serde(rename = "2.5.15")]
+    V2515,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -33,7 +33,7 @@ pub(crate) fn snapshot(config: &Path, cleanup_errors: Vec<String>) -> Value {
                 for job in jobs {
                     if let Ok(Some(correlation)) = crate::host_job::correlation(config, Path::new(root), &job.job_id) {
                         owner.insert(job.pid, json!({"job":job.job_id,"turn":correlation.turn_id,
-                            "lifetime":if correlation.turn_scoped {"turn"} else {"service_or_legacy"}}));
+                            "lifetime":if correlation.turn_scoped {"turn"} else {"legacy_unclassified"}}));
                     }
                 }
             }

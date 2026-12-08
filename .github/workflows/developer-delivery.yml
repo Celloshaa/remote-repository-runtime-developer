@@ -293,16 +293,18 @@ jobs:
           corepack pnpm install --frozen-lockfile
 
       - name: Verify generated source
-        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'generated') }}
+        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'generated' || inputs.verify_scope == 'runner') }}
         run: |
           cargo +"$RUST_PIN" run --locked -p xtask --bin xtask -- sync
-          if [ "${{ inputs.verify_scope }}" = generated ]; then
+          if [ "${{ inputs.verify_scope }}" != full ]; then
             echo DEVELOPER_GENERATED_PATCH_BEGIN
             git diff --binary | gzip -c | base64 -w 0
             echo
             echo DEVELOPER_GENERATED_PATCH_END
           fi
-          git diff --exit-code
+          # Focused Runner feedback may use freshly synchronized derived types.
+          # The final full exact-SHA gate always requires those bytes committed.
+          if [ "${{ inputs.verify_scope }}" != runner ]; then git diff --exit-code; fi
 
       - name: Verify Linux updater
         if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'linux-updater') }}
