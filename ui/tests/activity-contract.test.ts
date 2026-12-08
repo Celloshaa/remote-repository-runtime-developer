@@ -46,7 +46,7 @@ test('repository observability exposes Console v4 and one current Handoff withou
   assert.match(consoleSource, /View in Preview/);
   assert.match(consoleSource, /repository Turn history · newest first · details load on demand/);
   assert.match(consoleSource, /Load 20 older · lazy/);
-  assert.match(consoleSource, /Prompt → Log → Metadata \(collapsed\) → Artifacts/);
+  assert.match(consoleSource, /Conversation · Progress · Logs · Details/);
   assert.match(consoleSource, /state\.historyRepository/);
   assert.match(consoleSource, /Close turn/);
   assert.match(consoleSource, /closeActiveRepositoryTurn/);
