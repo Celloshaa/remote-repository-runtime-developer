@@ -595,7 +595,7 @@ fn owner_repository_busy(
     if crate::host_job::has_running(config_dir, repository)? || leases.repository_has_active_work(repository) {
         return Ok(true);
     }
-    for lease in leases.live_leases().into_iter().filter(|lease| lease.project_repository() == repository) {
+    for lease in leases.live_leases().into_iter().filter(|lease| lease.project_repository() == repository || lease.canonical_repository.as_path() == repository) {
         if leases.repository_has_active_work(&lease.canonical_repository)
             || crate::host_job::has_running(config_dir, &lease.canonical_repository)? {
             return Ok(true);
@@ -1038,7 +1038,7 @@ pub(crate) fn register_ready_repository(
     repository: &Path,
     leases: &LeaseMap,
 ) -> Result<ManageProjectsOutput, ProjectFailure> {
-    if leases.live_leases().iter().any(|lease| lease.project_repository() == repository) {
+    if leases.live_leases().iter().any(|lease| lease.project_repository() == repository || lease.canonical_repository.as_path() == repository) {
         return Err(ProjectFailure::ProjectInUse);
     }
     let mut config = RuntimeConfig::load_or_default(config_dir)?;
@@ -1793,7 +1793,7 @@ pub async fn create_ready_repository(
             repository
         }
     };
-    if leases.live_leases().iter().any(|lease| lease.project_repository() == repository) {
+    if leases.live_leases().iter().any(|lease| lease.project_repository() == repository || lease.canonical_repository.as_path() == repository) {
         return Err(ProjectFailure::ProjectInUse);
     }
     {
@@ -2116,7 +2116,7 @@ fn refresh_reused_clone(
         &["fetch", "--prune", "origin"],
         "existing clone fetch",
     )?;
-    if leases.live_leases().iter().any(|lease| lease.project_repository() == repository) {
+    if leases.live_leases().iter().any(|lease| lease.project_repository() == repository || lease.canonical_repository.as_path() == repository) {
         return Ok(());
     }
     let dirty = product_git_output(
@@ -2346,7 +2346,7 @@ pub fn pull_repository(
     leases: &LeaseMap,
 ) -> Result<ManageProjectsOutput, ProjectFailure> {
     let repository = project_repository_for_git(config_dir, &input.project)?;
-    if leases.live_leases().iter().any(|lease| lease.project_repository() == repository) {
+    if leases.live_leases().iter().any(|lease| lease.project_repository() == repository || lease.canonical_repository.as_path() == repository) {
         return Err(ProjectFailure::ProjectInUse);
     }
     let dirty = product_git_output(
@@ -2640,7 +2640,7 @@ fn ensure_materialized_project(
             }
             if current
                 .as_ref()
-                .is_some_and(|path| leases.live_leases().iter().any(|lease| lease.project_repository() == path)
+                .is_some_and(|path| leases.live_leases().iter().any(|lease| lease.project_repository() == path || lease.canonical_repository.as_path() == path)
                     || crate::workspace::has_managed_branches(config_dir, path).unwrap_or(true))
             {
                 return Err(ProjectFailure::ProjectInUse);

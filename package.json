@@ -1,5 +1,5 @@
 {
-  "description": "Remote Repository Runtime — Cloudflare edge, loopback Runner, native Goose authority",
+  "description": "Remote Repository Runtime \u2014 Cloudflare edge, loopback Runner, native Goose authority",
   "devDependencies": {
     "playwright": "1.65.1",
     "typescript": "5.9.3"
@@ -16,5 +16,5 @@
     "dev:ui": "pnpm --filter repository-runtime-ui dev"
   },
   "type": "module",
-  "version": "2.5.17"
+  "version": "2.5.18"
 }

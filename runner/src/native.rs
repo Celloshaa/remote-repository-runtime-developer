@@ -4863,6 +4863,11 @@ for line in sys.stdin:
             let result = crate::core::projects::manage(&root, command, &runner.leases);
             assert!(matches!(result, Err(crate::core::projects::ProjectFailure::ProjectInUse)), "{result:?}");
         }
+        let create = serde_json::from_value::<crate::contract::ManageProjectsInput>(json!({
+            "action":"create","project":"Other","working_dirs":[la.canonical_repository]})).unwrap();
+        let crate::contract::ManageProjectsInput::Create(create) = create else { unreachable!() };
+        assert!(matches!(crate::core::projects::register_ready_repository(&root, create, &la.canonical_repository, &runner.leases),
+            Err(crate::core::projects::ProjectFailure::ProjectInUse)));
         let before = ha.turn_page(a["session_id"].as_str().unwrap(), None, 100).unwrap().0.len();
         let duplicate = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
             json!({"repository":"Fixture","branch":"feature/a"}), "intruder").await;
@@ -4891,7 +4896,7 @@ for line in sys.stdin:
         assert_ne!(closed["isError"], true, "{closed}");
         let a_handoff = ha.handoff().unwrap();
         let reopened = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
-            json!({"repository":"Fixture","branch":"feature/a","interaction_id":Uuid::new_v4().to_string()}), "owner-a").await;
+            json!({"repository":"Fixture","branch":"feature/a","interaction_id":Uuid::new_v4().to_string()}), "owner-a-reopened").await;
         assert_ne!(reopened["isError"], true, "{reopened}");
         let reopened = structured_content(&reopened);
         let resumed = runner.leases.get(reopened["lease"].as_str().unwrap()).unwrap();
@@ -4909,11 +4914,11 @@ for line in sys.stdin:
         drop(runner);
         let restarted = Runner::load(root.clone()).unwrap();
         let recovered = dispatch_fixture_with_host_session(&restarted, OPEN_REPOSITORY,
-            json!({"repository":"Fixture","branch":"feature/a","interaction_id":Uuid::new_v4().to_string()}), "owner-a").await;
+            json!({"repository":"Fixture","branch":"feature/a","interaction_id":Uuid::new_v4().to_string()}), "owner-a-reopened").await;
         assert_ne!(recovered["isError"], true, "{recovered}");
         let recovered = structured_content(&recovered);
         assert_eq!(recovered["workspace"], a["workspace"]);
-        assert_eq!(recovered["session_id"], a["session_id"]);
+        assert_eq!(recovered["session_id"], reopened["session_id"]);
         assert_eq!(std::fs::read_to_string(la.canonical_repository.join("source.txt")).unwrap(), "branch A dirty");
         assert_eq!(hb.turn(b["session_id"].as_str().unwrap(), b["turn_id"].as_str().unwrap()).unwrap().unwrap().status, "active");
         for lease in restarted.leases.live_leases() { lease.runtime.close().await; }
