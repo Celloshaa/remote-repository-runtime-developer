@@ -170,14 +170,6 @@
   .guidance-composer button, .guidance-reply button { width: auto; justify-self: end; min-width: 8rem; }
 }
 
-/* Turn sections reuse the existing history and live composer. */
-.turn-sections { display:flex; flex-wrap:wrap; gap:.5rem; padding:1rem; }
-.turn-sections button, .turn-back { min-height:44px; padding:.6rem 1rem; }
-.turn-sections button[aria-pressed="true"] { background:var(--accent, #2563eb); color:white; }
-.turn-progress { padding:1rem; min-width:0; overflow-wrap:anywhere; }
-.progress-entry { border-bottom:1px solid var(--border, #d1d5db); padding:1rem 0; }
-.progress-entry p, .progress-entry dd, .repository-document__content { white-space:pre-wrap; overflow-wrap:anywhere; }
-.progress-entry dt { font-weight:600; text-transform:capitalize; }
-.progress-entry dd { margin: .25rem 0 1rem; }
+/* Repository documents share the existing Handoff authority. */
 .repository-document { min-width:0; padding:1rem 0; }
-.repository-document__content { line-height:1.6; }
+.repository-document__content { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.6; }

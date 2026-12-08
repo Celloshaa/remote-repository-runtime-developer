@@ -1023,7 +1023,6 @@ export function createAppStore() {
           historyRepository: page,
           historyDetails: {},
           historyDetailLoading: [],
-          historyTurn: null,
           historyError: null,
         });
       }
@@ -1123,11 +1122,17 @@ export function createAppStore() {
     const repositoryPath = state.workspacePath;
     if (!snapshot || !runner || !repositoryPath) return;
     const existing = snapshot.history.turns.find(turn => turn.turn_id === turnId);
-    if (!existing) return;
+    // Deep links carry the exact Conversation identity; never guess across Turns.
+    const conversationId = existing?.conversation_id
+      ?? new URLSearchParams(location.hash.split('?')[1] ?? '').get('conversation');
+    if (!conversationId) {
+      setState({ historyError: 'This Turn link is incomplete. Open the Turn from Console.' });
+      return;
+    }
     setState({ historyError: null });
     try {
       const page = await readRepositoryHistory(runner, snapshot.project, {
-        conversationId: existing.conversation_id,
+        conversationId,
         turnId,
         view: view ?? 'details',
         logLimit: 20,
@@ -1135,10 +1140,18 @@ export function createAppStore() {
       });
       if (!historyIdentityCurrent(snapshot, runner, repositoryPath)) return;
       const hydrated = page.history.turns[0];
-      if (!hydrated || hydrated.turn_id !== turnId || hydrated.conversation_id !== existing.conversation_id) {
+      if (!hydrated || hydrated.turn_id !== turnId || hydrated.conversation_id !== conversationId) {
         throw new Error('Targeted Turn hydration returned inconsistent Conversation/Turn identity.');
       }
-      updateRepositoryTurn(snapshot, runner, repositoryPath, turnId, current => ({ ...current, ...hydrated, metadata: { ...current.metadata, ...hydrated.metadata }, hydrated: current.hydrated || view === undefined }));
+      if (!existing) {
+        if (state.historyTurn !== turnId) return;
+        setState({ historyRepository: { ...state.historyRepository!, history: {
+          ...state.historyRepository!.history,
+          turns: mergeRepositoryTurns([{ ...hydrated, hydrated: view === undefined }], state.historyRepository!.history.turns),
+        } } });
+      } else {
+        updateRepositoryTurn(snapshot, runner, repositoryPath, turnId, current => ({ ...current, ...hydrated, metadata: { ...current.metadata, ...hydrated.metadata }, hydrated: current.hydrated || view === undefined }));
+      }
     } catch (cause) {
       if (historyIdentityCurrent(snapshot, runner, repositoryPath)) {
         setState({ historyError: cause instanceof Error ? cause.message : 'Repository Turn could not be loaded.' });
@@ -1151,7 +1164,7 @@ export function createAppStore() {
     const runner = state.selectedRunner;
     const repositoryPath = state.workspacePath;
     if (!snapshot || !runner || !repositoryPath) return;
-    historyLink('console', turnId);
+    historyLink('console', turnId, conversationId);
     try {
       const page = await readRepositoryHistory(runner, snapshot.project, {
         conversationId, turnId, view: 'details', logLimit: 20, artifactLimit: 20,
@@ -1903,8 +1916,9 @@ export function createAppStore() {
   function historyLink(
     view = historyView(state.view) ? state.view : 'console',
     turn = state.historyTurn,
+    conversationId = state.historyRepository?.history.turns.find(item => item.turn_id === turn)?.conversation_id,
   ): void {
-    navigate(view, state.workspacePath, true, { turn: turn ?? '' });
+    navigate(view, state.workspacePath, true, { turn: turn ?? '', conversation: turn ? conversationId ?? '' : '' });
   }
 
   function planLink(task: string): void {

@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { GuidanceConversation } from './GuidancePanel';
+import { artifactContentUrl } from '../../api/artifacts';
 import type {
   JsonObject,
   OpenRepositoryOutputHistoryTurnsItem,
@@ -116,8 +117,7 @@ function detailDuration(value: ReadLogItemOutput | undefined): string {
 export function ConsolePanel(props: Props) {
   const { state } = props.store;
   const [page, setPage] = createSignal(0);
-  const [turnSection, setTurnSection] = createSignal<'conversation' | 'progress' | 'logs' | 'details'>('conversation');
-  const [openTurns, setOpenTurns] = createSignal<Record<string, boolean>>({});
+  const [turnSection, setTurnSection] = createSignal<'overview' | 'conversation' | 'logs' | 'details'>('overview');
   const [loadingTurns, setLoadingTurns] = createSignal<Record<string, boolean>>({});
   const [expandedItems, setExpandedItems] = createSignal<Record<string, boolean>>({});
   const logWindows = new Map<string, HTMLDivElement>();
@@ -133,14 +133,15 @@ export function ConsolePanel(props: Props) {
   const [clearingTurns, setClearingTurns] = createSignal(false);
   const [clock, setClock] = createSignal(Date.now());
   let repositoryIdentity = '';
+  let selectedIdentity = '';
 
   const repository = () => state.historyRepository;
-  const turns = () => props.store.repositoryTurns();
+  const turns = () => repository()?.history.turns ?? [];
   const totalTurns = () => turns().length;
   const pageTurns = createMemo(() => turns().slice(page() * 10, page() * 10 + 10));
   // History refresh replaces snapshots, but the focused composer belongs to the Turn ID.
-  const selectedTurnId = () => Object.keys(openTurns()).find(id => openTurns()[id]);
-  const pageTurnIds = () => selectedTurnId() ? [selectedTurnId()!] : pageTurns().map(turn => turn.turn_id);
+  const selectedTurnId = () => state.historyTurn;
+  const pageTurnIds = () => turns().filter(turn => turn.turn_id === selectedTurnId()).map(turn => turn.turn_id);
   const rangeStart = () => totalTurns() === 0 ? 0 : page() * 10 + 1;
   const rangeEnd = () => Math.min((page() + 1) * 10, totalTurns());
   const canNewer = () => page() > 0;
@@ -153,14 +154,24 @@ export function ConsolePanel(props: Props) {
     if (!identity || identity === repositoryIdentity) return;
     repositoryIdentity = identity;
     setPage(0);
-    const current = opened.history.turns.find(turn => turn.turn_id === opened.turn_id && turn.status === 'active');
-    setOpenTurns(current ? { [current.turn_id]: true } : {});
-    if (current && !current.hydrated) void loadTurn(current.turn_id);
+    selectedIdentity = '';
     setExpandedItems({});
     setExpandedPrompts({});
     setConfirmDeleteTurnId(null);
     setNewActivity({});
     initializedLogWindows.clear();
+  });
+
+  createEffect(() => {
+    if (!repository()) return;
+    const id = selectedTurnId() ?? '';
+    if (id === selectedIdentity) return;
+    selectedIdentity = id;
+    setTurnSection('overview');
+    if (id) {
+      const turn = turns().find(item => item.turn_id === id);
+      if (!turn?.hydrated) void loadTurn(id);
+    }
   });
 
   const clockTimer = typeof window !== 'undefined'
@@ -222,21 +233,9 @@ export function ConsolePanel(props: Props) {
     finally { setLoadingTurns(current => ({ ...current, [turnId]: false })); }
   }
 
-  async function toggleTurn(turn: OpenRepositoryOutputHistoryTurnsItem): Promise<void> {
-    const turnId = turn.turn_id;
-    if (openTurns()[turnId]) {
-      clearNewActivity(turnId);
-      setOpenTurns(current => ({ ...current, [turnId]: false }));
-      return;
-    }
-    setOpenTurns({ [turnId]: true });
-    setTurnSection('conversation');
-    if (!turn.hydrated) await loadTurn(turnId);
-    clearNewActivity(turnId);
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      const window = logWindows.get(turnId);
-      if (window) window.scrollTop = 0;
-    }));
+  function openTurn(turnId: string): void {
+    props.store.historyLink('console', turnId);
+    if (typeof window !== 'undefined') window.scrollTo(0, 0);
   }
 
   async function loadOlderLogs(turnId: string): Promise<void> {
@@ -339,11 +338,7 @@ export function ConsolePanel(props: Props) {
       setExpandedItems(current => Object.fromEntries(Object.entries(current).filter(([id]) => !logIds.has(id))));
       logWindows.delete(turnId);
       initializedLogWindows.delete(turnId);
-      setOpenTurns(current => {
-        const next = { ...current };
-        delete next[turnId];
-        return next;
-      });
+      if (selectedTurnId() === turnId) props.store.historyLink('console', null);
       setNewActivity(current => {
         const next = { ...current };
         delete next[turnId];
@@ -368,8 +363,7 @@ export function ConsolePanel(props: Props) {
       setPage(0);
       setExpandedItems({});
       setNewActivity({});
-      const current = repository()?.history.turns.find(turn => turn.status === 'active');
-      setOpenTurns(current ? { [current.turn_id]: true } : {});
+      if (selectedTurnId() && !repository()?.history.turns.some(turn => turn.turn_id === selectedTurnId())) props.store.historyLink('console', null);
     } finally {
       setClearingTurns(false);
     }
@@ -390,6 +384,7 @@ export function ConsolePanel(props: Props) {
       <Show when={repository()} fallback={<div class="oracle"><b>CONSOLE</b> Open a repository to inspect its Conversation history.</div>}>
         {opened => (
           <>
+            <Show when={!selectedTurnId()}>
             <div class="bar">
               <div>
                 <h2 id="console-heading">Console</h2>
@@ -418,9 +413,26 @@ export function ConsolePanel(props: Props) {
               </div>
             </div>
 
+            </Show>
+
             <Show when={state.historyError}>{message=><div class="console-history-error" role="alert">{message()}</div>}</Show>
 
-            <Show when={selectedTurnId()}><button type="button" class="turn-back" onClick={() => { setOpenTurns({}); props.store.historyLink('console', null); }}>← All Turns</button></Show>
+            <Show when={!selectedTurnId()}>
+              <div class="turn-index" aria-label="Turn list">
+                <Show when={pageTurns().length} fallback={<p class="turn-empty">No Turns recorded yet. Work in this repository will appear here.</p>}>
+                  <For each={pageTurns()}>{turn => <button type="button" class="turn-row" onClick={() => openTurn(turn.turn_id)} aria-label={`Open Turn: ${turn.title ?? promptPreview(turn)}`}>
+                    <span class="turn-row__meta"><span class="turn-status" data-status={turn.status}>{turn.status.replaceAll('_', ' ')}</span><time class="turn-date">{exactDateTime(turn.started_at)}</time></span>
+                    <strong class="turn-row__title">{turn.title ?? promptPreview(turn)}</strong>
+                    <Show when={turn.title && turn.title !== promptPreview(turn)}><span class="excerpt">{promptPreview(turn)}</span></Show>
+                    <span class="turn-row__footer"><span>{turnLogCount(turn)} evidence items · {turnArtifactCount(turn)} outputs</span><span aria-hidden="true">Open Turn →</span></span>
+                  </button>}</For>
+                </Show>
+              </div>
+            </Show>
+            <Show when={selectedTurnId() && !pageTurnIds().length}>
+              <button type="button" class="turn-back" onClick={() => props.store.historyLink('console', null)}>← All Turns</button>
+              <p role="status">{loadingTurns()[selectedTurnId()!] || state.historyLoading ? 'Loading Turn…' : 'This Turn is unavailable. Return to Console to choose another Turn.'}</p>
+            </Show>
             <section class="turns" aria-label="Repository Conversation turns">
               <For each={pageTurnIds()}>
                 {(turnId) => {
@@ -429,7 +441,7 @@ export function ConsolePanel(props: Props) {
                     turns().find(item => item.turn_id === turnId)!,
                   );
                   const active = () => turnId === opened().turn_id && turn().status === 'active';
-                  const open = () => Boolean(openTurns()[turnId]);
+                  const open = () => selectedTurnId() === turnId;
                   const logs = () => [...(turn().log_items ?? [])].sort((left, right) => right.ordinal - left.ordinal);
                   const position = () => turn().ordinal + 1;
                   const finalState = () => {
@@ -445,105 +457,30 @@ export function ConsolePanel(props: Props) {
                   };
                   return (
                     <article
-                      class="turn"
+                      class="turn turn-page"
                       classList={{ active: active(), open: open() }}
                       data-repo={opened().project}
                     >
-                      <div class="turnhead">
-                        <button
-                          class="turn-disclosure"
-                          type="button"
-                          aria-expanded={open()}
-                          aria-controls={`turn-details-${turnId}`}
-                          aria-label={open() ? 'Hide Turn details' : 'Show Turn details'}
-                          onClick={() => void toggleTurn(turn())}
-                        >
-                          <span class="chev" aria-hidden="true">▶</span>
-                          <span class="turn-disclosure-label">{open() ? 'Hide' : 'Details'}</span>
-                        </button>
-                        <div class="turnhead-copy">
+                      <nav class="turn-breadcrumb" aria-label="Turn breadcrumb">
+                        <button type="button" class="turn-back" onClick={() => props.store.historyLink('console', null)}>← All Turns</button>
+                        <span aria-hidden="true">/</span><span>Turn {position()}</span>
+                      </nav>
+                      <header class="turn-page-heading">
+                        <div class="turn-page-heading__meta">
+                          <span class="turn-status" data-status={turn().status}>{turn().status.replaceAll('_', ' ')}</span>
                           <time class="turn-date">{exactDateTime(turn().started_at)}</time>
-                          <div class="titleline">
-                            <strong>{active() ? 'CURRENT TURN' : `TURN ${position()}`}</strong>
-                            <Show
-                              when={active()}
-                              fallback={<span class="pill">{turn().status === 'completed' ? 'DONE' : turn().status}</span>}
-                            >
-                              <span
-                                class="pill livepill"
-                                data-connection={liveConnection()}
-                                title="Live Turn status receiver; expanding the card only controls detail/log display."
-                              >
-                                <span class="live-spinner" aria-hidden="true" />
-                                <span>{liveLabel()} · {elapsed()}</span>
-                              </span>
-                            </Show>
-
-                            <Show when={active() && continuationState(turn()) === 'awaiting_model_continuation'}>
-                              <span class="pill">AWAITING MODEL</span>
-                            </Show>
-                            <Show when={(guidanceNeedsOwnerInput()[turnId] ?? 0) > 0}>
-                              <span class="pill">Needs you {guidanceNeedsOwnerInput()[turnId]}</span>
-                            </Show>
-                          </div>
-                          <div class="excerpt">{promptPreview(turn())}</div>
+                          <Show when={active()}><span class="turn-live" data-connection={liveConnection()}><span class="live-spinner" aria-hidden="true" />{liveLabel()} · {elapsed()}</span></Show>
                         </div>
-                        <div class="turnhead-actions">
-                          <div class="identityline">
-                            <button
-                              class="id-copy"
-                              type="button"
-                              aria-label={`C ${compactId(turn().conversation_id)} — Copy Conversation ID ${turn().conversation_id}`}
-                              title={`Copy Conversation ID: ${turn().conversation_id}`}
-                              onClick={event => void copyIdentity(event, turn().conversation_id)}
-                            >
-                              C {compactId(turn().conversation_id)}
-                            </button>
-                            <button
-                              class="id-copy"
-                              type="button"
-                              aria-label={`T ${compactId(turnId)} — Copy Turn ID ${turnId}`}
-                              title={`Copy Turn ID: ${turnId}`}
-                              onClick={event => void copyIdentity(event, turnId)}
-                            >
-                              T {compactId(turnId)}
-                            </button>
-                          </div>
-                          <div>
-                            <Show when={confirmDeleteTurnId() === turnId} fallback={
-                              <button class="danger-link" type="button" aria-label={`Delete Turn ${turnId}`}
-                                disabled={active() || state.historyLoading || Boolean(deletingTurnId()) || clearingTurns()}
-                                title={active() ? 'Close this active Turn before deleting it.' : 'Delete this Turn, its logs and Guidance. Retained outputs remain in Preview.'}
-                                onClick={() => setConfirmDeleteTurnId(turnId)}>Delete</button>
-                            }>
-                              <span>Delete this Turn, its logs and Guidance? Retained outputs remain in Preview.</span>
-                              <button class="danger-link" type="button" disabled={state.historyLoading || Boolean(deletingTurnId())}
-                                onClick={() => void deleteTurn(turnId)}>{deletingTurnId() === turnId ? 'Deleting…' : 'Confirm delete'}</button>
-                              <button type="button" disabled={Boolean(deletingTurnId())} onClick={() => setConfirmDeleteTurnId(null)}>Cancel</button>
-                            </Show>
-                          </div>
-                          <div class="turnstats">
-                            <small>{turnLogCount(turn())} log items · {turnArtifactCount(turn())} artifacts</small>
-                            <small>{open() ? 'Hide details' : turn().hydrated ? 'Show details' : 'Show more · lazy'}</small>
-                          </div>
-                          <Show when={active()}>
-                            <button
-                              class="turn-close"
-                              type="button"
-                              disabled={Boolean(closingTurnId()) || state.historyLoading || clearingTurns()}
-                              title="Refresh once, then close this Turn as interrupted only if it is still active. The repository work session remains available."
-                              onClick={() => void closeTurn(turnId)}
-                            >
-                              {closingTurnId() === turnId ? 'Closing…' : 'Close turn'}
-                            </button>
-                          </Show>
-                        </div>
-                      </div>
+                        <h2 id="console-heading">{turn().title ?? promptPreview(turn())}</h2>
+                        <p class="turn-page-heading__context">{opened().project} · Turn {position()} · {turnLogCount(turn())} evidence items · {turnArtifactCount(turn())} outputs</p>
+                        <Show when={active() && continuationState(turn()) === 'awaiting_model_continuation'}><p class="turn-attention">Waiting for the model to continue.</p></Show>
+                        <Show when={(guidanceNeedsOwnerInput()[turnId] ?? 0) > 0}><button class="turn-attention" type="button" onClick={() => setTurnSection('conversation')}>Needs you {guidanceNeedsOwnerInput()[turnId]} · Open conversation →</button></Show>
+                      </header>
 
                       <Show when={open()}>
                         <nav class="turn-sections" aria-label="Turn sections">
-                          <For each={['conversation', 'progress', 'logs', 'details'] as const}>{section =>
-                            <button type="button" aria-pressed={turnSection() === section} onClick={() => setTurnSection(section)}>{section.charAt(0).toUpperCase() + section.slice(1)}</button>
+                          <For each={['overview', 'conversation', 'logs', 'details'] as const}>{section =>
+                            <button type="button" aria-pressed={turnSection() === section} onClick={() => setTurnSection(section)}>{section === 'logs' ? 'Activity' : section.charAt(0).toUpperCase() + section.slice(1)}</button>
                           }</For>
                         </nav>
                       </Show>
@@ -560,9 +497,13 @@ export function ConsolePanel(props: Props) {
                         })}
                       /></Show></div>
 
-                      <Show when={open() && turnSection() === 'progress'}>
+                      <Show when={open() && turnSection() === 'overview'}>
                         <section class="turn-progress" aria-label="Task progress">
-                          <h3>Progress against your task</h3>
+                          <div class="turn-awareness">
+                            <article><span class="turn-eyebrow">Latest activity</span><p>{logs().find(item => item.kind !== 'review')?.summary ?? 'No tool activity recorded yet.'}</p></article>
+                            <article><span class="turn-eyebrow">Latest model progress</span><p>{logs().find(item => item.kind === 'review')?.summary ?? 'Waiting for the first model review.'}</p></article>
+                          </div>
+                          <h3>Progress &amp; decisions</h3>
                           <Show when={finalState()}><article class="progress-entry">
                             <h4>Turn outcome</h4><p>{String(finalState()?.summary ?? '')}</p>
                             <Show when={finalState()?.verification}><p>{String(finalState()?.verification)}</p></Show>
@@ -571,7 +512,7 @@ export function ConsolePanel(props: Props) {
                           <Show when={logs().some(item => item.kind === 'review')} fallback={<p>No model progress review has been recorded yet.</p>}>
                             <For each={logs().filter(item => item.kind === 'review').reverse()}>{item => {
                               const review = () => expandedItems()[item.item_id] ? props.store.repositoryLogItemDetail(item.item_id)?.detail?.review as JsonObject | undefined : undefined;
-                              return <article class="progress-entry">
+                              return <article class="progress-entry" data-status={item.status}>
                                 <small>{exactTime(item.occurred_at)}</small><p>{item.summary}</p>
                                 <Show when={review()}><dl><For each={['decision','milestone','verification','blocker','continuation']}>{key =>
                                   <Show when={typeof review()?.[key] === 'string' && String(review()?.[key]).trim()}><dt>{key}</dt><dd>{String(review()?.[key])}</dd></Show>
@@ -587,6 +528,19 @@ export function ConsolePanel(props: Props) {
                         <Show when={open() && loadingTurns()[turnId]}><p role="status">Loading from Runner…</p></Show>
                         <Show when={open() && turn().hydrated}>
                           <div class="body">
+                            <section class="turn-management" style={{ display: turnSection() === 'details' ? '' : 'none' }}>
+                              <h3>Turn controls</h3><p>Ending this Turn stops its temporary jobs and browser tabs. Deployed services and retained outputs are preserved.</p>
+                              <Show when={active()}><button class="turn-close" type="button" disabled={Boolean(closingTurnId()) || state.historyLoading} onClick={() => void closeTurn(turnId)}>{closingTurnId() === turnId ? 'Closing…' : 'Close turn'}</button></Show>
+                              <Show when={!active()}><Show when={confirmDeleteTurnId() === turnId} fallback={<button class="danger-link" type="button" disabled={Boolean(deletingTurnId())} onClick={() => setConfirmDeleteTurnId(turnId)}>Delete Turn…</button>}>
+                                <p>Delete this Turn, its logs and Guidance? Retained outputs remain in Preview.</p>
+                                <button class="danger-link" type="button" disabled={Boolean(deletingTurnId())} onClick={() => void deleteTurn(turnId)}>{deletingTurnId() === turnId ? 'Deleting…' : 'Confirm delete'}</button>
+                                <button type="button" onClick={() => setConfirmDeleteTurnId(null)}>Cancel</button>
+                              </Show></Show>
+                              <details class="turn-identities"><summary>Technical details</summary><div class="identityline">
+                                <button class="id-copy" type="button" aria-label={`C ${compactId(turn().conversation_id)} — Copy Conversation ID ${turn().conversation_id}`} onClick={event => void copyIdentity(event, turn().conversation_id)}>Copy Conversation ID</button>
+                                <button class="id-copy" type="button" aria-label={`T ${compactId(turnId)} — Copy Turn ID ${turnId}`} onClick={event => void copyIdentity(event, turnId)}>Copy Turn ID</button>
+                              </div></details>
+                            </section>
                             <section class="prompt" style={{ display: turnSection() === 'details' ? '' : 'none' }}>
                               <div class="label">User prompt</div>
                               <div class="prompttext" classList={{ rtl: isRtl(promptPreview(turn())) }}>
@@ -647,7 +601,7 @@ export function ConsolePanel(props: Props) {
                                         ['detail', item.detail_available ? (detail() ? 'loaded · read_log_item()' : 'lazy · read_log_item()') : 'inline'],
                                       ];
                                       return (
-                                        <div class="entry" classList={{ expanded: expanded() }}>
+                                        <div class="entry" data-kind={item.kind} data-status={item.status} classList={{ expanded: expanded() }}>
                                           <div class="line">
                                             <span class="bullet">•</span>
                                             <span class={`verb ${verb()}`}>{verb()}</span>
@@ -694,9 +648,15 @@ export function ConsolePanel(props: Props) {
                               </div>
                             </section>
 
-                            <p>{turnArtifactCount(turn())} outputs · <button type="button" onClick={() => props.store.historyLink('preview', null)}>View in Preview</button></p>
+                            <Show when={turnSection() === 'overview'}><section class="turn-outputs"><h3>Turn outputs</h3>
+                              <Show when={turn().artifacts?.length} fallback={<p>No outputs registered for this Turn.</p>}>
+                                <For each={turn().artifacts}>{item => <article><strong>{item.label}</strong><div><span>{item.stale ? 'Stale' : 'Ready'}</span><Show when={state.selectedRunner}>{runner => <a href={artifactContentUrl(runner(), item.artifact_id)} target="_blank" rel="noopener noreferrer">Open output ↗</a>}</Show></div></article>}</For>
+                              </Show>
+                              <Show when={turn().artifact_has_more}><button type="button" onClick={() => void props.store.loadOlderRepositoryTurnArtifacts(turnId)}>Load earlier outputs</button></Show>
+                              <button type="button" onClick={() => props.store.historyLink('preview', null)}>View in Preview</button>
+                            </section></Show>
                             <div class="turnfoot" style={{ display: turnSection() === 'details' ? '' : 'none' }}>
-                              <span>Conversation · Progress · Logs · Details</span>
+                              <span>Turn-scoped history · retained repository outputs stay in Preview</span>
                               <div class="turnfoot-actions">
                                 <span>repo: {opened().project}</span>
                               </div>
@@ -710,7 +670,7 @@ export function ConsolePanel(props: Props) {
               </For>
             </section>
 
-            <div class="bottom">{pager()}</div>
+            <Show when={!selectedTurnId()}><div class="bottom">{pager()}</div></Show>
 
           </>
         )}

@@ -26,16 +26,16 @@ test('repository observability exposes Console v4 and one current Handoff withou
   assert.doesNotMatch(consoleSource, /CONSOLE VISUAL ORACLE v4 · STRICT REPOSITORY SCOPE/);
   assert.match(consoleSource, /aria-label="Repository Conversation turns"/);
   assert.doesNotMatch(consoleSource, /class="turnhead" role="button"/);
-  assert.match(consoleSource, /class="turn-disclosure"/);
-  assert.match(consoleSource, /aria-expanded=\{open\(\)\}/);
-  assert.match(consoleSource, /aria-controls=\{`turn-details-\$\{turnId\}`\}/);
+  assert.match(consoleSource, /class="turn-row"/);
+  assert.match(consoleSource, /props\.store\.historyLink\(\x27console\x27, turnId\)/);
+  assert.match(consoleSource, /const selectedTurnId = \(\) => state\.historyTurn/);
   assert.match(consoleSource, /id=\{`turn-details-\$\{turnId\}`\}/);
   assert.match(consoleSource, /aria-label=\{`C \$\{compactId\(turn\(\)\.conversation_id\)\} — Copy Conversation ID/);
   assert.match(consoleSource, /aria-label=\{`T \$\{compactId\(turnId\)\} — Copy Turn ID/);
   const observabilityCss = readFileSync('ui/src/features/activity/observability.css', 'utf8');
-  assert.match(observabilityCss, /\.turn-disclosure\{min-width:76px;height:44px/);
+  assert.match(observabilityCss, /\.turn-row:focus-visible/);
   assert.match(observabilityCss, /\.id-copy\{min-height:44px/);
-  assert.match(observabilityCss, /\.turnhead-copy\{min-width:0;user-select:text/);
+  assert.match(observabilityCss, /\.turn-page-heading h2/);
   assert.match(observabilityCss, /\.show\{display:inline-flex;align-items:center;min-height:28px/);
   assert.match(observabilityCss, /\.meta summary\{display:inline-flex;align-items:center;min-height:28px/);
   assert.match(observabilityCss, /\.time\{[^}]*color:var\(--rr-text-dim\)/);
@@ -46,7 +46,7 @@ test('repository observability exposes Console v4 and one current Handoff withou
   assert.match(consoleSource, /View in Preview/);
   assert.match(consoleSource, /repository Turn history · newest first · details load on demand/);
   assert.match(consoleSource, /Load 20 older · lazy/);
-  assert.match(consoleSource, /Conversation · Progress · Logs · Details/);
+  assert.match(consoleSource, /Turn-scoped history/);
   assert.match(consoleSource, /state\.historyRepository/);
   assert.match(consoleSource, /Close turn/);
   assert.match(consoleSource, /closeActiveRepositoryTurn/);
@@ -342,4 +342,47 @@ test('Turn artifact UI shows exhaustive count, stable refs, Open actions and unc
   assert.match(artifactApi, /managedPath\(runner\) \+ '\/artifacts\/content\?id='/);
   assert.match(artifactApi, /encodeURIComponent\(artifactId\)/);
   assert.match(routing, /'\/artifacts\/content': 'proxied'/);
+});
+
+
+test('Turn navigation uses one deep-link authority with explicit Conversation identity', () => {
+  const state = { view:'console', workspacePath:'/repo', historyTurn:'old',
+    historyRepository:{history:{turns:[{turn_id:'selected',conversation_id:'conversation'}]}} };
+  const calls: unknown[][] = [];
+  const link = storeFunction('historyLink', '\n  function planLink(', {
+    state, historyView:()=>true, navigate:(...args: unknown[])=>calls.push(args),
+  });
+  link('console','selected');
+  assert.deepEqual(calls[0],['console','/repo',true,{turn:'selected',conversation:'conversation'}]);
+  link('console',null);
+  assert.deepEqual(calls[1],['console','/repo',true,{turn:'',conversation:''}]);
+});
+
+test('a reloaded older Turn hydrates from its exact deep link without guessing a Conversation', async () => {
+  for (const returnedConversation of ['conversation-older','wrong-conversation']) {
+    const state: any = {selectedRunner:'runner',workspacePath:'/repo',historyTurn:'older',
+      historyRepository:{project:'project',history:{turns:[]}}};
+    const requests: any[] = [];
+    const load = storeFunction('loadRepositoryTurn', '\n  async function openRepositorySourceTurn(', {
+      state, location:{hash:'#workspace?view=console&turn=older&conversation=conversation-older'},
+      setState:(update:any)=>Object.assign(state,update),
+      readRepositoryHistory:async (...args:any[])=>{ requests.push(args); return {history:{turns:[{
+        turn_id:'older',conversation_id:returnedConversation,metadata:{},log_items:[],artifacts:[],
+      }]}}; },
+      historyIdentityCurrent:()=>true,
+      mergeRepositoryTurns:(incoming:any[],existing:any[])=>[...incoming,...existing],
+      updateRepositoryTurn:()=>{throw new Error('an absent Turn must be inserted into the existing history');},
+    });
+    await load('older');
+    assert.equal(requests.length,1);
+    assert.equal(requests[0][2].conversationId,'conversation-older');
+    assert.equal(requests[0][2].turnId,'older');
+    assert.equal(state.historyTurn,'older');
+    if(returnedConversation==='conversation-older') {
+      assert.equal(state.historyRepository.history.turns[0].hydrated,true);
+    } else {
+      assert.equal(state.historyRepository.history.turns.length,0);
+      assert.match(state.historyError,/inconsistent Conversation\/Turn identity/);
+    }
+  }
 });

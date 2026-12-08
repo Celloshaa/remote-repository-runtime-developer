@@ -113,7 +113,13 @@ test('Review contract keeps optional Guidance answers and adds optional owner in
 test('selected Turn separates conversation, semantic progress, logs and details without a second live channel',()=>{
   const console=source('ui/src/features/activity/ConsolePanel.tsx');
   assert.match(console,/All Turns/);
-  assert.match(console,/\['conversation', 'progress', 'logs', 'details'\]/);
+  assert.match(console,/const selectedTurnId = \(\) => state\.historyTurn/);
+  assert.doesNotMatch(console,/setOpenTurns|turn-disclosure/);
+  assert.match(console,/class="turn-breadcrumb"/);
+  assert.match(console,/class="turn-awareness"/);
+  assert.match(console,/data-kind=\{item\.kind\}/);
+  assert.match(console,/data-status=\{item\.status\}/);
+  assert.match(console,/\['overview', 'conversation', 'logs', 'details'\]/);
   assert.match(console,/item.kind === 'review'/);
   assert.match(console,/item.kind !== 'review'/);
   assert.match(console,/repositoryLogItemDetail\(item.item_id\)/);
