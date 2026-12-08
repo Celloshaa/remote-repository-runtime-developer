@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: bcde823a6288e42c5099c51352ea708f17255f49bb1c1587c71f409903341b04
+// sha256: b32213b30c63ab5157780536fd93deab1a50e21965f7522011ae44b4bb4e79d3
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "bcde823a6288e42c5099c51352ea708f17255f49bb1c1587c71f409903341b04";
+export const CONTRACT_SHA256 = "b32213b30c63ab5157780536fd93deab1a50e21965f7522011ae44b4bb4e79d3";
 export const RELEASE_VERSION = "2.5.15";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
@@ -148,14 +148,14 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "bcde823a6288e42c5099c51352ea708f17255f49bb1c1587c71f409903341b04",
+        "contract_sha256": "b32213b30c63ab5157780536fd93deab1a50e21965f7522011ae44b4bb4e79d3",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.15"
       }
     },
     "tools": {}
   },
-  "instructions": "An active Developer Turn is a continuous working session. Use review.owner_input_requests for owner communication within that Turn, repeatedly as needed. Owner replies continue the same Turn. Continue independent work while waiting; wait only when the reply is the sole remaining dependency. Do not send a final answer or finalize merely to request input. Developer is local-first. Use discover_tools; search runner_memory. Open exact user_prompt/interaction_id/turn_id. close_repository releases. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files=Turn Artifacts: register it with manage_artifacts before Turn finalization with exact live lease/work_session/turn_id; not source/tests/config/migrations/cache/temp. Use local_url/online_url; HTML/static get_preview(path) after register. External hosting only if owner explicitly asks. Preserve local work. Finalize/close never publish Git source. Review repository Handoff continuity and Onboarding every Turn via handoff_delta; update changed facts or truthfully report unchanged. Read both fully on the first Turn of each new conversation. Semantic reviews explain concrete task advancement, evidence, decisions, remaining work and next action. New manage_execution jobs belong to their Turn and stop when it ends; there is no keep-job flag. Deploy live services through their existing explicit service/deployment lifecycle, not as unmanaged background jobs. Legacy unclassified jobs are preserved. A live job does not lock unrelated repository work.",
+  "instructions": "An active Developer Turn is a continuous working session. Use review.owner_input_requests. Owner replies continue the same Turn. Continue independent work while waiting. Do not send a final answer or finalize merely to request input. Developer is local-first. Use discover_tools; search runner_memory. Use exact user_prompt/interaction_id/turn_id. close_repository releases. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files: register it with manage_artifacts before Turn finalization using exact live lease/work_session/turn_id; not source/tests/config/cache/temp. Use local_url/online_url; static HTML=get_preview(path); external hosting only if requested. Finalize/close never publish Git. Review Handoff and Onboarding every Turn; read fully in each new conversation. Semantic reviews explain progress, evidence and next action. Turn jobs stop on Turn completion; deploy services through their existing lifecycle. Live jobs do not lock unrelated work.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
