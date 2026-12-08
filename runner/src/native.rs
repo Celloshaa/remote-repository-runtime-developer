@@ -2028,15 +2028,66 @@ async fn open_repository(
     let host_owner = crate::activity::transport::current_host_session_hash();
     let candidate_owner = host_owner.clone().or_else(|| input.conversation_id.as_ref().map(|id| format!("explicit:{id}")));
     let candidate_id = crate::workspace::requested_id(&project_workspace, input.branch.as_deref());
-    if runner.leases.repository_owner_conflict(&snapshot.canonical_repository, &candidate_id, input.branch.as_deref(), candidate_owner.as_deref()) {
+    if input.take_over == Some(true) && input.branch.is_none() {
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, "take_over requires an explicit branch"));
+    }
+    let previous_owners = runner.leases.repository_owner_conflicts(&snapshot.canonical_repository,
+        &candidate_id, input.branch.as_deref(), candidate_owner.as_deref());
+    if !previous_owners.is_empty() && input.take_over != Some(true) {
         return Ok(tool_error(ToolErrorContentCode::RepositoryInUse,
-            &format!("branch {:?} is already owned by another live repository session; continue that session or close it first", input.branch)));
+            &format!("branch {:?} already has another live owner. If the owner explicitly requests handover, retry with take_over=true after previous work has stopped; otherwise continue or close the existing session", input.branch)));
+    }
+    // Fence every previous owner before checking idleness. Existing execution
+    // transitions prevent a late invocation from racing the ownership transfer.
+    let mut previous_transitions = Vec::new();
+    for previous in &previous_owners {
+        if let Err(error) = previous.workspace.verify_branch() {
+            return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &error.to_string()));
+        }
+        let transition = match previous.execution.begin_repository_transition() {
+            Ok(transition) => transition,
+            Err(conflict) => return Ok(execution_conflict(conflict, "branch takeover")),
+        };
+        let mut running_work = false;
+        for job in crate::host_job::running_jobs(&runner.config_dir, &previous.canonical_repository)? {
+            if crate::host_job::correlation(&runner.config_dir, &previous.canonical_repository, &job.job_id)?
+                .is_none_or(|owner| owner.turn_scoped) {
+                running_work = true;
+                break;
+            }
+        }
+        if transition.foreground_count() != 0
+            || runner.leases.repository_has_active_work(&previous.canonical_repository)
+            || running_work {
+            return Ok(tool_error(ToolErrorContentCode::ExecutionInProgress,
+                "Previous branch work is still running. Finish or stop it using existing execution controls, then retry the same owner-requested takeover; two owners will never run together"));
+        }
+        previous_transitions.push(transition);
     }
     let workspace = match crate::workspace::repository_branch(&runner.config_dir, &snapshot.project_name,
         &snapshot.canonical_repository, input.branch.as_deref(), input.base_ref.as_deref()) {
         Ok(workspace) => workspace,
         Err(error) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &error.to_string())),
     };
+    for (previous, transition) in previous_owners.iter().zip(&previous_transitions) {
+        if let Ok(session) = resolve_work_session(previous, None) {
+            if let Some(turn_id) = session.current_turn_id() {
+                let history = repository_history(runner, previous)?;
+                if history.turn(&session.id, &turn_id)?.is_some_and(|turn| turn.status == "active") {
+                    history.finalize_turn_with_state(&session.id, &turn_id, crate::activity::now(), "interrupted",
+                        Some(&json!({"outcome":"interrupted","summary":"Branch handed over on explicit owner request","reason":"owner_requested_branch_takeover"})))?;
+                    #[cfg(target_os = "linux")]
+                    if let Err(error) = crate::linux_browser::close_turn_targets(&runner.config_dir,
+                        &previous.canonical_repository, &session.id, &turn_id).await { eprintln!("{error:#}"); }
+                }
+            }
+            session.changed.notify_waiters();
+        }
+        transition.mark_closing();
+        previous.runtime.close().await;
+        runner.leases.remove(&previous.token());
+        previous.activity.changed.notify_waiters();
+    }
     let conversation_owner_hash = host_owner;
     let conversation =
         match repository_history_for_repository(runner, &workspace.root).and_then(
@@ -2596,7 +2647,7 @@ fn open_repository_output(
     );
 
     if let Some(branch) = &lease.workspace.branch {
-        instructions.push_str(&format!("\n\nThis lease is bound to Git branch {branch:?} in an isolated repository Workspace. Operate only in this assigned branch Workspace; do not switch to or take over another branch. Merge/integration/deployment decisions come from repository policy and explicit owner instructions. Completing this Turn does not imply integration or deployment."));
+        instructions.push_str(&format!("\n\nThis lease is bound to Git branch {branch:?} in an isolated repository Workspace. Operate only in this assigned branch Workspace; do not switch to or take over another branch. Merge/integration/deployment decisions come from repository policy and explicit owner instructions. Completing this Turn does not imply integration or deployment. On an explicit owner instruction to take over this branch, open_repository with take_over=true transfers an idle previous session without changing its files. Previous active work must stop first; never operate two owners in one branch Workspace."));
     }
 
     let mut value = json!({
@@ -4879,6 +4930,28 @@ for line in sys.stdin:
         assert_ne!(same["isError"], true, "{same}");
         assert_eq!(structured_content(&same)["lease"], a["lease"]);
         assert_eq!(structured_content(&same)["turn_id"], a["turn_id"]);
+        let active = runner.leases.enter_repository_work(&la).unwrap();
+        let blocked_takeover = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
+            json!({"repository":"Fixture","branch":"feature/a","take_over":true}), "owner-a-taken").await;
+        assert_eq!(blocked_takeover["isError"], true, "{blocked_takeover}");
+        assert!(blocked_takeover.to_string().contains("ExecutionInProgress"));
+        assert!(runner.leases.get(a["lease"].as_str().unwrap()).is_some());
+        drop(active);
+        std::fs::write(la.canonical_repository.join("handover.txt"), "preserve during owner transfer").unwrap();
+        let handover = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
+            json!({"repository":"Fixture","branch":"feature/a","take_over":true}), "owner-a-taken").await;
+        assert_ne!(handover["isError"], true, "{handover}");
+        assert!(runner.leases.get(a["lease"].as_str().unwrap()).is_none());
+        assert_eq!(ha.turn(a["session_id"].as_str().unwrap(), a["turn_id"].as_str().unwrap()).unwrap().unwrap().status, "interrupted");
+        let previous_lease = a["lease"].clone();
+        let a = structured_content(&handover).clone();
+        let la = runner.leases.get(a["lease"].as_str().unwrap()).unwrap();
+        assert_eq!(runner.leases.leases_by_repository(&la.canonical_repository).len(), 1);
+        assert_eq!(std::fs::read_to_string(la.canonical_repository.join("handover.txt")).unwrap(), "preserve during owner transfer");
+        let stale = dispatch_fixture_with_host_session(&runner, INVOKE, json!({"lease":previous_lease,
+            "tool":"octofs__text_editor","arguments":{"path":"stale.txt","text":"must not write"}}), "owner-a").await;
+        assert_eq!(stale["isError"], true, "{stale}");
+        assert!(!la.canonical_repository.join("stale.txt").exists());
         // Both existing physical-root work claims can be held concurrently.
         let claim_a = runner.leases.enter_repository_work(&la).unwrap();
         let claim_b = runner.leases.enter_repository_work(&lb).unwrap();
@@ -4892,7 +4965,7 @@ for line in sys.stdin:
         crate::repository_policy::write(&la.canonical_repository, "Branch copy is not authority").unwrap();
         let b_handoff = hb.handoff().unwrap();
         let closed = dispatch_fixture_with_host_session(&runner, CLOSE_REPOSITORY, json!({
-            "lease":a["lease"],"work_session":a["work_session"],"outcome":"completed","final_summary":"Branch A fixture complete"}), "owner-a").await;
+            "lease":a["lease"],"work_session":a["work_session"],"outcome":"completed","final_summary":"Branch A fixture complete"}), "owner-a-taken").await;
         assert_ne!(closed["isError"], true, "{closed}");
         let a_handoff = ha.handoff().unwrap();
         let reopened = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
@@ -4965,6 +5038,9 @@ for line in sys.stdin:
     #[cfg(target_os = "linux")]
     async fn branch_workspace_drift_blocks_mutation_and_canonical_legacy_collision() {
         let (root, repository, runner) = runner_fixture();
+        let invalid = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
+            json!({"repository":"Fixture","take_over":true}), "explicit").await;
+        assert_eq!(invalid["isError"], true, "{invalid}");
         let opened = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
             json!({"repository":"Fixture","branch":"main"}), "explicit").await;
         assert_ne!(opened["isError"], true, "{opened}");

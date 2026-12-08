@@ -351,13 +351,13 @@ impl LeaseMap {
             .entry(project.to_path_buf()).or_default().clone()
     }
 
-    pub(crate) fn repository_owner_conflict(&self, project: &Path, workspace: &str, branch: Option<&str>, owner: Option<&str>) -> bool {
-        self.entries().values().any(|entry| {
+    pub(crate) fn repository_owner_conflicts(&self, project: &Path, workspace: &str, branch: Option<&str>, owner: Option<&str>) -> Vec<Arc<Lease>> {
+        self.entries().values().filter(|entry| {
             let same = entry.workspace.id == workspace
                 || (branch.is_some() && entry.project_repository() == project && entry.workspace.branch.as_deref() == branch);
             same && (branch.is_some() || entry.workspace.branch.is_some())
                 && !(entry.conversation_matches(owner) && entry.workspace.branch.as_deref() == branch)
-        })
+        }).cloned().collect()
     }
 
     fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Lease>>> {

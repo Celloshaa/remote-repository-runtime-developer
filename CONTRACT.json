@@ -7369,6 +7369,10 @@
             "minLength": 1,
             "maxLength": 1024,
             "description": "Explicit local ref/commit used only to create a missing branch. Never inferred or fetched. Invalid without branch or for an existing local branch."
+          },
+          "take_over": {
+            "type": "boolean",
+            "description": "Use true only when the owner explicitly requests taking over an existing branch session. Requires branch. Transfers an idle lease to this conversation without changing files or Git state; the previous lease is closed before the new sole owner is opened. Active operations must finish or be stopped through existing execution controls first. Omit for normal branch isolation; never use to share a checkout between models."
           }
         },
         "required": [
