@@ -423,6 +423,23 @@ impl ServerHandler for DeveloperServer {
             {
                 Self::prepend_live_guidance(&mut result, guidance, correlation_value.as_ref());
             }
+            let cleanup_errors = crate::turn_resources::reconcile(&self.runner.config_dir).await;
+            let resources = crate::turn_resources::snapshot(&self.runner.config_dir, cleanup_errors);
+            let mut rows = vec!["Resources: PID | process | RSS MiB | CPU% (one core) | service; ? = no prior sample".to_owned()];
+            if let Some(processes) = resources["processes"].as_array() {
+                for process in processes {
+                    rows.push(format!("{} | {} | {:.1} | {} | {}", process["pid"],
+                        process["name"].as_str().unwrap_or("?"),
+                        process["rss_bytes"].as_u64().unwrap_or(0) as f64 / 1048576.0,
+                        process["cpu_percent"].as_f64().map(|cpu| format!("{cpu:.1}")).unwrap_or("?".into()),
+                        process["service"].as_str().unwrap_or("no service attribution")));
+                }
+            }
+            if let Some(errors) = resources["cleanup_errors"].as_array() {
+                for error in errors { rows.push(format!("Cleanup incomplete: {}", error.as_str().unwrap_or("unknown"))); }
+            }
+            result.meta.get_or_insert_with(|| MetaObject(Default::default())).0.insert("resources".into(), resources);
+            result.content.push(ContentBlock::text(rows.join("\n")));
             Ok(Self::stamp_reviews(
                 Self::stamp_complete_result_type(result),
                 &self.runner.slug,

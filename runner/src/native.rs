@@ -2326,9 +2326,8 @@ fn ensure_request_turn(
     let prompt_bytes = explicit_prompt
         .map(|value| value.as_bytes().to_vec())
         .or_else(|| host_prompt.map(ToOwned::to_owned));
-    let turn_identity_hash = interaction_id
-        .map(|value| crate::activity::hash(value.as_bytes()))
-        .or_else(|| ingress.as_ref().map(|value| value.host_turn_hash.clone()));
+    let turn_identity_hash = ingress.as_ref().map(|value| value.host_turn_hash.clone())
+        .or_else(|| interaction_id.map(|value| crate::activity::hash(value.as_bytes())));
 
     if turn_identity_hash.is_some() && prompt_bytes.is_none() {
         return Err(tool_error(
@@ -2366,12 +2365,13 @@ fn ensure_request_turn(
 
     let now = crate::activity::now();
     let (turn, created) = history
-        .ensure_turn(
+        .ensure_turn_identity(
             &session.id,
             turn_identity_hash.as_deref(),
             prompt_bytes.as_deref(),
             now,
             title,
+            ingress.is_none(),
         )
         .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
 
@@ -2508,7 +2508,7 @@ fn open_repository_output(
         .map(|value| serde_json::to_vec(value).map(|bytes| crate::activity::hash(&bytes)))
         .transpose()?;
     let handoff =
-        if known_handoff_sha256.is_some() && known_handoff_sha256 == handoff_sha256.as_deref() {
+        if turn.ordinal != 0 && known_handoff_sha256.is_some() && known_handoff_sha256 == handoff_sha256.as_deref() {
             None
         } else {
             handoff
@@ -3183,21 +3183,15 @@ async fn invoke(
             &error.to_string(),
         ));
     }
-    let durable_job_running =
-        match crate::host_job::has_running(lease.runtime.config_dir(), &lease.canonical_repository)
-        {
-            Ok(value) => value,
-            Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
-        };
     let _work_claim = match runner
         .leases
-        .enter_repository_work(&lease, durable_job_running)
+        .enter_repository_work(&lease)
     {
         Ok(permit) => permit,
         Err(crate::lease::WorkClaimFailure::Busy) => {
             return Ok(tool_error(
                 ToolErrorContentCode::RepositoryWorkBusy,
-                "repository has active work in another session; keep this Turn and the current lease/work_session/turn_id/interaction_id unchanged, observe or wait for the active call or durable job, then retry the same invoke; do not open a new Turn",
+                "repository has active work in another session; keep this Turn and the current lease/work_session/turn_id/interaction_id unchanged, observe or wait for the active call, then retry the same invoke; do not open a new Turn",
             ));
         }
         Err(crate::lease::WorkClaimFailure::Superseded) => {
@@ -3315,6 +3309,7 @@ fn current_managed_job_correlation() -> Option<crate::host_job::ToolCorrelation>
                     .and_then(Value::as_str)
                     .map(str::to_owned),
                 linked_event_id: value.get("linked_event_id")?.as_str()?.to_owned(),
+                turn_scoped: false,
             })
         })
         .ok()
@@ -3774,7 +3769,10 @@ async fn manage_execution(
                 timeout_secs,
                 colab_offload_enabled,
                 run.idempotency_key.as_deref(),
-                current_managed_job_correlation(),
+                current_managed_job_correlation().map(|mut owner| {
+                    owner.turn_scoped = run.lifetime != Some(crate::contract::ManageExecutionInputRunLifetime::Service);
+                    owner
+                }),
             ) {
                 Ok(crate::host_job::Start::Started { job }) => {
                     // Job creation is itself an owner-state change. Wake the existing shared
@@ -6131,7 +6129,8 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 "repository":"Fixture",
                 "runner":"fixture",
                 "user_prompt":"same identityless prompt",
-                "work_title":"Identityless first"
+                "work_title":"Identityless first",
+                "interaction_id":"11111111-1111-4111-8111-111111111111"
             }),
             "chat-identityless",
         )
@@ -6149,7 +6148,8 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 "repository":"Fixture",
                 "runner":"fixture",
                 "user_prompt":"same identityless prompt",
-                "work_title":"Identityless retry"
+                "work_title":"Identityless retry",
+                "interaction_id":"22222222-2222-4222-8222-222222222222"
             }),
             "chat-identityless",
         )
@@ -6329,7 +6329,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             .unwrap();
 
         assert_eq!(crate::agent_lifecycle::restart_blockers(&runner), (0, 0));
-        let foreground = runner.leases.enter_repository_work(&lease, false).unwrap();
+        let foreground = runner.leases.enter_repository_work(&lease).unwrap();
         assert_eq!(crate::agent_lifecycle::restart_blockers(&runner), (1, 0));
         drop(foreground);
         assert_eq!(crate::agent_lifecycle::restart_blockers(&runner), (0, 0));
@@ -6786,7 +6786,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         let first_live = runner.leases.get(&first_lease).unwrap();
         let active = runner
             .leases
-            .enter_repository_work(&first_live, false)
+            .enter_repository_work(&first_live)
             .expect("first session should claim repository work");
         assert!(runner.leases.repository_has_active_work(&repository));
 
@@ -7491,7 +7491,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         let first_live = runner.leases.get(first["lease"].as_str().unwrap()).unwrap();
         let active = runner
             .leases
-            .enter_repository_work(&first_live, false)
+            .enter_repository_work(&first_live)
             .expect("first lease should claim work");
         let blocked = crate::core::projects::owner_repository_management(
             &root,
@@ -7759,7 +7759,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         let live_lease = runner.leases.get(&lease).unwrap();
         let work_owner = runner
             .leases
-            .enter_repository_work(&live_lease, false)
+            .enter_repository_work(&live_lease)
             .expect("fixture lease should own repository work before starting its job");
         drop(work_owner);
 

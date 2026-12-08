@@ -558,6 +558,19 @@ def rollback_after_acceptance(previous_sha: str, previous_worker_version_id: str
     }
 
 
+def remove_obsolete_housekeeping() -> None:
+    # These exact legacy units point at a removed executable. Cleanup belongs to
+    # the supported updater lifecycle, never another periodic sweeper.
+    units = ["developer-runtime-housekeeping.timer", "developer-runtime-housekeeping.service"]
+    paths = [Path("/etc/systemd/system") / unit for unit in units]
+    if not any(path.exists() or path.is_symlink() for path in paths):
+        return
+    subprocess.run(["systemctl", "disable", "--now", *units], check=True)
+    for path in paths:
+        path.unlink(missing_ok=True)
+    subprocess.run(["systemctl", "daemon-reload"], check=True)
+
+
 def cleanup_orphan_stages() -> list[str]:
     if not RELEASES.exists():
         return []
@@ -829,6 +842,7 @@ def main() -> None:
             }, sort_keys=True))
             return
 
+        remove_obsolete_housekeeping()
         runtime_snapshot = snapshot_file(RUNTIME_CONFIG)
         receipt_snapshot = snapshot_file(ACTIVE_COMPONENT_RECEIPT)
 

@@ -40,7 +40,7 @@ export function HandoffPanel(props: { store: AppStore }): JSX.Element {
         <div>
           <p class="observability-eyebrow">Current repository state</p>
           <h2 id="handoff-heading">Handoff</h2>
-          <p>One continuously updated structured document. This is current state, not a history feed.</p>
+          <p>Repository continuity and onboarding, reviewed every Turn. Current facts and authoritative references, not a stream of tool logs.</p>
         </div>
         <Show when={snapshot()}>
           <div class="handoff-summary__actions">
@@ -71,6 +71,14 @@ export function HandoffPanel(props: { store: AppStore }): JSX.Element {
               <p>{value().current_state}</p>
             </section>
 
+            <Show when={value().continuity}>
+              <section class="repository-document"><h3>Comprehensive Handoff</h3><div class="repository-document__content">{value().continuity}</div></section>
+            </Show>
+            <section class="repository-document"><h3>Repository Onboarding</h3>
+              <Show when={value().onboarding} fallback={<p>No onboarding has been recorded. The next working Turn should establish the product, domain, architecture and operating references.</p>}>
+                <div class="repository-document__content">{value().onboarding}</div>
+              </Show>
+            </section>
             <div class="handoff-summary__grid">
               <ListSection title="Next actions" values={value().next_actions} empty="No next action recorded." />
               <ListSection title="Completed" values={value().completed} />

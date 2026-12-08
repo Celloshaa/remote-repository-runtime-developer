@@ -15,7 +15,7 @@ test('Live Guidance uses the same Turn data and one existing live observation as
   assert.equal((manage.match(/<PreviewPanel /g)||[]).length,1);
   assert.equal((manage.match(/<RepositoryObservation /g)||[]).length,1);
   assert.match(console,/<For each=\{pageTurnIds\(\)\}>/);
-  assert.match(console,/<Show when=\{active\(\) \|\| open\(\)\}><GuidanceConversation/);
+  assert.match(console,/<Show when=\{open\(\)\}><GuidanceConversation/);
   assert.doesNotMatch(console,/if \(!turn \|\| turn\.status === 'active'\) return;\s*clearNewActivity\(turnId\);\s*setOpenTurns/);
   assert.match(guidance,/<Show when=\{props.active\}>\s*<form class="guidance-composer"/);
   assert.match(console,/Needs you \{guidanceNeedsOwnerInput\(\)\[turnId\]\}/);
@@ -107,4 +107,18 @@ test('Review contract keeps optional Guidance answers and adds optional owner in
     for(const child of Object.values(value))walk(child);
   }
   walk(contract);assert.equal(count,3);
+});
+
+
+test('selected Turn separates conversation, semantic progress, logs and details without a second live channel',()=>{
+  const console=source('ui/src/features/activity/ConsolePanel.tsx');
+  assert.match(console,/All Turns/);
+  assert.match(console,/\['conversation', 'progress', 'logs', 'details'\]/);
+  assert.match(console,/item.kind === 'review'/);
+  assert.match(console,/item.kind !== 'review'/);
+  assert.match(console,/repositoryLogItemDetail\(item.item_id\)/);
+  assert.doesNotMatch(console,/new EventSource|new WebSocket/);
+  const handoff=source('ui/src/features/activity/HandoffPanel.tsx');
+  assert.match(handoff,/value\(\).continuity/);
+  assert.match(handoff,/value\(\).onboarding/);
 });

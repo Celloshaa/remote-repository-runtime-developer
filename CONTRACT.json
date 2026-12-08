@@ -151,7 +151,7 @@
     "cloudflaredVersion": "2026.10.3 (managed Linux/Windows release pin; Go 1.27.3)",
     "pnpmVersion": "11.21.0",
     "serverName": "repository-runtime",
-    "serverVersion": "2.5.14",
+    "serverVersion": "2.5.15",
     "skillsCliVersion": "1.5.22"
   },
   "contract": "remote-repository-runtime",
@@ -2046,6 +2046,14 @@
                 "description": "Optional explicit job deadline. Omit for no job deadline.",
                 "minimum": 1,
                 "type": "integer"
+              },
+              "lifetime": {
+                "type": "string",
+                "enum": [
+                  "turn",
+                  "service"
+                ],
+                "description": "Default turn: temporary work stopped when its Turn ends. service: deliberately deployed persistent service managed by its explicit service/deployment lifecycle, not a way to bypass cleanup. Legacy jobs without recorded lifetime survive."
               }
             },
             "required": [
@@ -3233,6 +3241,14 @@
                 },
                 "maxItems": 32,
                 "type": "array"
+              },
+              "continuity": {
+                "type": "string",
+                "description": "Comprehensive current Handoff Markdown: objective and constraints, implementation/environment state, decisions, exact evidence references, failures, open work and executable continuation. Review every Turn; update changed facts without secrets or invented evidence."
+              },
+              "onboarding": {
+                "type": "string",
+                "description": "Repository Onboarding Markdown: product/users/domain/glossary, architecture/context/interfaces/data/security, development/delivery/operations, history/decisions and authoritative references. Review every Turn and update changed facts; stable knowledge separate from current work."
               }
             },
             "type": "object"
@@ -3479,6 +3495,14 @@
                 },
                 "maxItems": 32,
                 "type": "array"
+              },
+              "continuity": {
+                "type": "string",
+                "description": "Comprehensive current Handoff Markdown: objective and constraints, implementation/environment state, decisions, exact evidence references, failures, open work and executable continuation. Review every Turn; update changed facts without secrets or invented evidence."
+              },
+              "onboarding": {
+                "type": "string",
+                "description": "Repository Onboarding Markdown: product/users/domain/glossary, architecture/context/interfaces/data/security, development/delivery/operations, history/decisions and authoritative references. Review every Turn and update changed facts; stable knowledge separate from current work."
               }
             },
             "type": "object"
@@ -3789,6 +3813,14 @@
                 },
                 "maxItems": 32,
                 "type": "array"
+              },
+              "continuity": {
+                "type": "string",
+                "description": "Comprehensive current Handoff Markdown: objective and constraints, implementation/environment state, decisions, exact evidence references, failures, open work and executable continuation. Review every Turn; update changed facts without secrets or invented evidence."
+              },
+              "onboarding": {
+                "type": "string",
+                "description": "Repository Onboarding Markdown: product/users/domain/glossary, architecture/context/interfaces/data/security, development/delivery/operations, history/decisions and authoritative references. Review every Turn and update changed facts; stable knowledge separate from current work."
               }
             },
             "type": "object"
@@ -7545,6 +7577,14 @@
                 },
                 "maxItems": 32,
                 "type": "array"
+              },
+              "continuity": {
+                "type": "string",
+                "description": "Comprehensive current Handoff Markdown: objective and constraints, implementation/environment state, decisions, exact evidence references, failures, open work and executable continuation. Review every Turn; update changed facts without secrets or invented evidence."
+              },
+              "onboarding": {
+                "type": "string",
+                "description": "Repository Onboarding Markdown: product/users/domain/glossary, architecture/context/interfaces/data/security, development/delivery/operations, history/decisions and authoritative references. Review every Turn and update changed facts; stable knowledge separate from current work."
               }
             },
             "required": [
@@ -8717,7 +8757,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "2.5.14"
+          "version": "2.5.15"
         }
       },
       "cacheScope": "private",
@@ -8725,7 +8765,7 @@
         "events": {},
         "tools": {}
       },
-      "instructions": "An active Developer Turn is a continuous working session. Use review.owner_input_requests for owner communication within that Turn, repeatedly as needed. Owner replies continue the same Turn. Continue independent work while waiting; wait only when the reply is the sole remaining dependency. Do not send a final answer or finalize merely to request input. Developer is local-first. Use discover_tools; search runner_memory. Open exact user_prompt/interaction_id/turn_id. close_repository releases. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files=Turn Artifacts: register it with manage_artifacts before Turn finalization with exact live lease/work_session/turn_id; not source/tests/config/migrations/cache/temp. Use local_url/online_url; HTML/static get_preview(path) after register. External hosting only if owner explicitly asks. staging only those Turn-owned document paths;verifying the tracking remote contains the commit; preserve local work and report the exact blocker.",
+      "instructions": "An active Developer Turn is a continuous working session. Use review.owner_input_requests for owner communication within that Turn, repeatedly as needed. Owner replies continue the same Turn. Continue independent work while waiting; wait only when the reply is the sole remaining dependency. Do not send a final answer or finalize merely to request input. Developer is local-first. Use discover_tools; search runner_memory. Open exact user_prompt/interaction_id/turn_id. close_repository releases. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files=Turn Artifacts: register it with manage_artifacts before Turn finalization with exact live lease/work_session/turn_id; not source/tests/config/migrations/cache/temp. Use local_url/online_url; HTML/static get_preview(path) after register. External hosting only if owner explicitly asks. Preserve local work. Finalize/close never publish Git source. Review repository Handoff continuity and Onboarding every Turn via handoff_delta; update changed facts or truthfully report unchanged. Read both fully on the first Turn of each new conversation. Semantic reviews explain concrete task advancement, evidence, decisions, remaining work and next action. Managed temporary work defaults to Turn lifetime; persistent deployed services use their explicit lifecycle. A live job does not lock unrelated repository work.",
       "resultType": "complete",
       "supportedVersions": [
         "2026-07-28"
@@ -8791,7 +8831,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "2.5.14"
+          "version": "2.5.15"
         }
       },
       "cacheScope": "private",
@@ -8809,7 +8849,7 @@
       "publicMcp": 0
     }
   },
-  "version": "2.5.14",
+  "version": "2.5.15",
   "versionEndpoint": {
     "contentType": "application/json",
     "http": 200,
@@ -8826,7 +8866,7 @@
           "const": "2026-07-28"
         },
         "release_version": {
-          "const": "2.5.14"
+          "const": "2.5.15"
         }
       },
       "required": [

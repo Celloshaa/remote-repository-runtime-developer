@@ -116,6 +116,7 @@ function detailDuration(value: ReadLogItemOutput | undefined): string {
 export function ConsolePanel(props: Props) {
   const { state } = props.store;
   const [page, setPage] = createSignal(0);
+  const [turnSection, setTurnSection] = createSignal<'conversation' | 'progress' | 'logs' | 'details'>('conversation');
   const [openTurns, setOpenTurns] = createSignal<Record<string, boolean>>({});
   const [loadingTurns, setLoadingTurns] = createSignal<Record<string, boolean>>({});
   const [expandedItems, setExpandedItems] = createSignal<Record<string, boolean>>({});
@@ -138,7 +139,8 @@ export function ConsolePanel(props: Props) {
   const totalTurns = () => turns().length;
   const pageTurns = createMemo(() => turns().slice(page() * 10, page() * 10 + 10));
   // History refresh replaces snapshots, but the focused composer belongs to the Turn ID.
-  const pageTurnIds = () => pageTurns().map(turn => turn.turn_id);
+  const selectedTurnId = () => Object.keys(openTurns()).find(id => openTurns()[id]);
+  const pageTurnIds = () => selectedTurnId() ? [selectedTurnId()!] : pageTurns().map(turn => turn.turn_id);
   const rangeStart = () => totalTurns() === 0 ? 0 : page() * 10 + 1;
   const rangeEnd = () => Math.min((page() + 1) * 10, totalTurns());
   const canNewer = () => page() > 0;
@@ -227,7 +229,8 @@ export function ConsolePanel(props: Props) {
       setOpenTurns(current => ({ ...current, [turnId]: false }));
       return;
     }
-    setOpenTurns(current => ({ ...current, [turnId]: true }));
+    setOpenTurns({ [turnId]: true });
+    setTurnSection('conversation');
     if (!turn.hydrated) await loadTurn(turnId);
     clearNewActivity(turnId);
     requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -417,17 +420,18 @@ export function ConsolePanel(props: Props) {
 
             <Show when={state.historyError}>{message=><div class="console-history-error" role="alert">{message()}</div>}</Show>
 
+            <Show when={selectedTurnId()}><button type="button" class="turn-back" onClick={() => setOpenTurns({})}>← All Turns</button></Show>
             <section class="turns" aria-label="Repository Conversation turns">
               <For each={pageTurnIds()}>
-                {(turnId, localIndex) => {
+                {(turnId) => {
                   const turn = createMemo<OpenRepositoryOutputHistoryTurnsItem>(
-                    previous => pageTurns().find(item => item.turn_id === turnId) ?? previous,
-                    pageTurns()[localIndex()],
+                    previous => turns().find(item => item.turn_id === turnId) ?? previous,
+                    turns().find(item => item.turn_id === turnId)!,
                   );
                   const active = () => turnId === opened().turn_id && turn().status === 'active';
                   const open = () => Boolean(openTurns()[turnId]);
                   const logs = () => [...(turn().log_items ?? [])].sort((left, right) => right.ordinal - left.ordinal);
-                  const position = () => page() * 10 + localIndex() + 1;
+                  const position = () => turn().ordinal + 1;
                   const elapsed = () => elapsedLabel(turn().started_at, clock());
                   const liveLabel = () => {
                     if (liveConnection() === 'idle') return 'NOT LIVE';
@@ -532,7 +536,15 @@ export function ConsolePanel(props: Props) {
                         </div>
                       </div>
 
-                      <Show when={active() || open()}><GuidanceConversation
+                      <Show when={open()}>
+                        <nav class="turn-sections" aria-label="Turn sections">
+                          <For each={['conversation', 'progress', 'logs', 'details'] as const}>{section =>
+                            <button type="button" aria-pressed={turnSection() === section} onClick={() => setTurnSection(section)}>{section.charAt(0).toUpperCase() + section.slice(1)}</button>
+                          }</For>
+                        </nav>
+                      </Show>
+                      <div style={{ display: open() && turnSection() === 'conversation' ? '' : 'none' }}>
+                      <Show when={open()}><GuidanceConversation
                         store={props.store}
                         turn={turn()}
                         active={active()}
@@ -542,13 +554,31 @@ export function ConsolePanel(props: Props) {
                           if (count > 0) next[turnId] = count; else delete next[turnId];
                           return next;
                         })}
-                      /></Show>
+                      /></Show></div>
 
+                      <Show when={open() && turnSection() === 'progress'}>
+                        <section class="turn-progress" aria-label="Task progress">
+                          <h3>Progress against your task</h3>
+                          <Show when={logs().some(item => item.kind === 'review')} fallback={<p>No model progress review has been recorded yet.</p>}>
+                            <For each={logs().filter(item => item.kind === 'review').reverse()}>{item => {
+                              const review = () => props.store.repositoryLogItemDetail(item.item_id)?.detail?.review as JsonObject | undefined;
+                              return <article class="progress-entry">
+                                <small>{exactTime(item.occurred_at)}</small><p>{item.summary}</p>
+                                <Show when={review()}><dl><For each={['decision','milestone','verification','blocker','continuation']}>{key =>
+                                  <Show when={typeof review()?.[key] === 'string' && String(review()?.[key]).trim()}><dt>{key}</dt><dd>{String(review()?.[key])}</dd></Show>
+                                }</For></dl></Show>
+                                <button type="button" onClick={() => void toggleDetail(item)}>{review() ? 'Hide evidence' : 'Read decision and evidence'}</button>
+                              </article>;
+                            }}</For>
+                          </Show>
+                          <Show when={turn().log_has_more}><button type="button" onClick={() => void loadOlderLogs(turnId)}>Load earlier progress</button></Show>
+                        </section>
+                      </Show>
                       <div class="bodyhost" id={`turn-details-${turnId}`}>
                         <Show when={open() && loadingTurns()[turnId]}><p role="status">Loading from Runner…</p></Show>
                         <Show when={open() && turn().hydrated}>
                           <div class="body">
-                            <section class="prompt">
+                            <section class="prompt" style={{ display: turnSection() === 'details' ? '' : 'none' }}>
                               <div class="label">User prompt</div>
                               <div class="prompttext" classList={{ rtl: isRtl(promptPreview(turn())) }}>
                                 {expandedPrompts()[turnId] ? turn().user_prompt : promptPreview(turn())}
@@ -563,7 +593,7 @@ export function ConsolePanel(props: Props) {
                               </div>
                             </section>
 
-                            <section class="logsection">
+                            <section class="logsection" style={{ display: turnSection() === 'logs' ? '' : 'none' }}>
                               <div class="loghead">
                                 <div><strong>Execution log</strong> <span>{logs().length} loaded of {turnLogCount(turn())}</span></div>
                                 <span>newest first · older below</span>
@@ -590,7 +620,7 @@ export function ConsolePanel(props: Props) {
                                   </Show>
                                 </div>
                                 <div class="terminal">
-                                  <For each={logs()}>
+                                  <For each={logs().filter(item => item.kind !== 'review')}>
                                     {item => {
                                       const expanded = () => Boolean(expandedItems()[item.item_id]);
                                       const detail = () => props.store.repositoryLogItemDetail(item.item_id);
@@ -656,8 +686,8 @@ export function ConsolePanel(props: Props) {
                             </section>
 
                             <p>{turnArtifactCount(turn())} outputs · <button type="button" onClick={() => props.store.historyLink('preview', null)}>View in Preview</button></p>
-                            <div class="turnfoot">
-                              <span>Prompt → Log → Metadata (collapsed) → Artifacts</span>
+                            <div class="turnfoot" style={{ display: turnSection() === 'details' ? '' : 'none' }}>
+                              <span>Conversation · Progress · Logs · Details</span>
                               <div class="turnfoot-actions">
                                 <span>repo: {opened().project}</span>
                               </div>

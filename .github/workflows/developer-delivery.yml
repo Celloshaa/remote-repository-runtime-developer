@@ -296,6 +296,12 @@ jobs:
         if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'generated') }}
         run: |
           cargo +"$RUST_PIN" run --locked -p xtask --bin xtask -- sync
+          if [ "${{ inputs.verify_scope }}" = generated ]; then
+            echo DEVELOPER_GENERATED_PATCH_BEGIN
+            git diff --binary | gzip -c | base64 -w 0
+            echo
+            echo DEVELOPER_GENERATED_PATCH_END
+          fi
           git diff --exit-code
 
       - name: Verify Linux updater

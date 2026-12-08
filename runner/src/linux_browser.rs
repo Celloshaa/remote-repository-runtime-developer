@@ -359,6 +359,31 @@ pub(crate) async fn close_turn_targets(config: &Path, repository: &Path, session
     Ok(())
 }
 
+/// Reconcile only recorded ownership against durable Turn state; never infer ownership.
+pub(crate) async fn reconcile_ended_targets(config: &Path) -> Result<()> {
+    // Rediscover the same managed Chrome after a Runner restart; never launch another root.
+    let profile = crate::resource_resolver::Resolver::new(config).browser_profile()?.path;
+    if profile_roots(&profile)?.is_empty() { return Ok(()); }
+    existing_endpoint(config).await?;
+    let mut current = state().lock().await;
+    let Some(browser) = current.as_mut() else { return Ok(()); };
+    reconnect(browser).await?;
+    browser.observer.snapshot().await?;
+    let pages = browser.pages.lock().expect("Browser pages").inventory();
+    let mut failures = Vec::new();
+    for page in pages {
+        let history = crate::repository_history::RepositoryHistory::open(config, &page.owner.repository)?;
+        let turn = history.turn(&page.owner.session, &page.owner.turn_id)?;
+        if turn.is_none_or(|turn| turn.status != "active") {
+            if let Err(error) = close_target(browser, &page.target).await {
+                failures.push(format!("{}: {error:#}", page.target));
+            }
+        }
+    }
+    if !failures.is_empty() { bail!("{}", failures.join("; ")); }
+    Ok(())
+}
+
 fn profile_roots(profile: &Path) -> Result<Vec<u32>> {
     let expected = format!("--user-data-dir={}", profile.display());
     let mut roots = Vec::new();
@@ -809,7 +834,12 @@ mod tests {
     #[tokio::test]
     async fn managed_browser_reuses_one_process_and_retains_profile_after_restart() {
         let root = std::env::temp_dir().join(format!("developer-browser-{}", uuid::Uuid::new_v4()));
-        let runtime = crate::core::runtime_config::RuntimeConfig::default();
+        let mut runtime = crate::core::runtime_config::RuntimeConfig::default();
+        fs::create_dir_all(&root).unwrap();
+        runtime.projects.insert("fixture".into(), crate::core::runtime_config::ProjectConfig {
+            repository:root.to_string_lossy().into_owned(), workspace_id:None, visible:true,
+            instructions:String::new(), execution_target:None,
+        });
         runtime.save(&root).unwrap();
         fs::write(root.join("install.json"), serde_json::to_vec(&serde_json::json!({
             "slug":"fixture", "lease_owner":"fixture", "listen":"127.0.0.1:57123",
@@ -818,6 +848,9 @@ mod tests {
         let mut settings = crate::execution_target::InstanceSettings::default();
         settings.network.mode = crate::network::NetworkMode::Direct;
         settings.save(&root).unwrap();
+        let history = crate::repository_history::RepositoryHistory::open(&root, &root).unwrap();
+        history.ensure_conversation("fixture", 1, "fixture").unwrap();
+        let (fixture_turn, _) = history.ensure_turn("fixture", Some("fixture"), Some(b"Browser acceptance"), 2, None).unwrap();
         let (origin, mut records, server) = fixture_server().await;
         // Keep the same deadline; identify the suspended stage instead of
         // reporting every missing event as an undifferentiated outer timeout.
@@ -836,7 +869,7 @@ mod tests {
             // cannot prevent that callback.
             stage.set("parent target activation");
             cdp(&mut first_socket, 17, "Target.activateTarget", serde_json::json!({"targetId":parent_target})).await;
-            claim(parent_target, "fixture", "fixture-turn", &root, Some("fixture")).await.unwrap();
+            claim(parent_target, "fixture", &fixture_turn.turn_id, &root, Some("fixture")).await.unwrap();
             stage.set("parent rendered document record");
             let parent = records.recv().await.unwrap();
             compare_desktop(&parent, &parent);
@@ -901,8 +934,8 @@ mod tests {
             claim(&tab_id, "fixture", "previous-turn", &root, Some("fixture")).await.unwrap();
             let user = cdp(&mut first_socket, 18, "Target.createTarget", serde_json::json!({"url":"about:blank#user-owned"})).await;
             let user_id = user["targetId"].as_str().unwrap();
-            close_turn_targets(&root, &root, "fixture", "fixture-turn").await.unwrap();
-            close_turn_targets(&root, &root, "fixture", "fixture-turn").await.unwrap();
+            close_turn_targets(&root, &root, "fixture", &fixture_turn.turn_id).await.unwrap();
+            close_turn_targets(&root, &root, "fixture", &fixture_turn.turn_id).await.unwrap();
             let remaining = cdp(&mut first_socket, 19, "Target.getTargets", serde_json::json!({})).await;
             let ids: std::collections::HashSet<_> = remaining["targetInfos"].as_array().unwrap().iter()
                 .filter_map(|target| target["targetId"].as_str()).collect();

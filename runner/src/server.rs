@@ -477,6 +477,14 @@ async fn serve_instance(
         Arc::new(Runner::load(config_dir)?)
     };
 
+    // Recovery uses existing persisted ownership, not a timer or idle timeout.
+    let recovery_runner = Arc::clone(&runner);
+    tokio::spawn(async move {
+        for error in crate::turn_resources::reconcile(&recovery_runner.config_dir).await {
+            eprintln!("TURN_RESOURCE_CLEANUP_FAILED: {error}");
+        }
+    });
+
     #[cfg(windows)]
     if own_lifecycle {
         start_baseline_components(Arc::clone(&runner));
@@ -1147,7 +1155,7 @@ async fn route(
         return match method {
             Method::GET => owner_history_route(&runner, &request, false),
             Method::POST => owner_guidance_send_route(&runner, request).await,
-            Method::PUT => owner_history_close_turn_route(&runner, &request),
+            Method::PUT => owner_history_close_turn_route(&runner, &request).await,
             Method::DELETE => owner_history_delete_route(&runner, &request),
             _ => not_allowed("GET, POST, PUT, DELETE"),
         };
@@ -2476,7 +2484,7 @@ fn owner_history_delete_route(runner: &Runner, request: &Request<Incoming>) -> R
     response
 }
 
-fn owner_history_close_turn_route(
+async fn owner_history_close_turn_route(
     runner: &Runner,
     request: &Request<Incoming>,
 ) -> Response<HttpBody> {
@@ -2580,6 +2588,11 @@ fn owner_history_close_turn_route(
         }))
     })();
 
+    if result.is_ok() {
+        for error in crate::turn_resources::reconcile(&runner.config_dir).await {
+            eprintln!("TURN_RESOURCE_CLEANUP_FAILED: {error}");
+        }
+    }
     let mut response = match result {
         Ok(value) => json_response(StatusCode::OK, &value),
         Err(error) => {

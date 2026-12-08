@@ -33,7 +33,7 @@ pub(crate) fn environment() -> Result<Vec<(String, String)>> {
 }
 
 /// Identity/ownership survives observer replacement, just as Chrome does.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PageOwner {
     pub session: String,
     pub turn_id: String,
@@ -51,10 +51,41 @@ pub(crate) struct OwnedPage {
 
 #[derive(Default)]
 pub(crate) struct Pages {
+    config: Option<PathBuf>,
     targets: HashMap<String, Value>,
     owners: HashMap<String, PageOwner>,
 }
 impl Pages {
+    fn restore(&mut self, config: &Path) -> Result<()> {
+        if self.config.is_some() { return Ok(()); }
+        for workspace in crate::workspace::list(config)? {
+            let Some(root) = workspace["root"].as_str() else { continue; };
+            let root = Path::new(root);
+            let history = crate::repository_history::RepositoryHistory::open(config, root)?;
+            for (target, value) in history.browser_owners()? {
+                let owner: PageOwner = serde_json::from_value(value)?;
+                if owner.repository == root { self.owners.insert(target, owner); }
+            }
+        }
+        self.config = Some(config.to_owned());
+        Ok(())
+    }
+    fn persist_changes(&self, previous: &HashMap<String, PageOwner>) -> Result<()> {
+        let Some(config) = &self.config else { return Ok(()); };
+        for (target, owner) in &self.owners {
+            if previous.get(target) != Some(owner) {
+                crate::repository_history::RepositoryHistory::open(config, &owner.repository)?
+                    .save_browser_owner(target, Some(&serde_json::to_value(owner)?))?;
+            }
+        }
+        for (target, owner) in previous {
+            if !self.owners.contains_key(target) {
+                crate::repository_history::RepositoryHistory::open(config, &owner.repository)?
+                    .save_browser_owner(target, None)?;
+            }
+        }
+        Ok(())
+    }
     fn inherit(&mut self) {
         loop {
             let inherited: Vec<_> = self.targets.iter().filter_map(|(id, info)| {
@@ -72,7 +103,8 @@ impl Pages {
             self.inherit();
         }
     }
-    fn replace(&mut self, infos: &[Value]) {
+    fn replace(&mut self, infos: &[Value]) -> Result<()> {
+        let previous = self.owners.clone();
         self.targets.clear();
         for info in infos {
             if info["type"] == "page" && let Some(id) = info["targetId"].as_str() {
@@ -83,14 +115,16 @@ impl Pages {
         // descendants created while this connection was absent.
         self.inherit();
         self.owners.retain(|id, _| self.targets.contains_key(id));
+        self.persist_changes(&previous)
     }
     pub(crate) fn claim(&mut self, target: &str, owner: PageOwner) -> Result<()> {
         if self.owners.get(target).is_some_and(|current| current.session != owner.session) {
             bail!("BROWSER_PAGE_OWNERSHIP: target belongs to another Work Session");
         }
+        let previous = self.owners.clone();
         self.owners.insert(target.into(), owner);
         self.inherit();
-        Ok(())
+        self.persist_changes(&previous)
     }
     pub(crate) fn owned(&self, session: &str) -> HashSet<String> {
         self.owners.iter().filter(|(_, owner)| owner.session == session)
@@ -116,7 +150,8 @@ impl Pages {
         pages
     }
     pub(crate) fn is_owned(&self, target: &str) -> bool { self.owners.contains_key(target) }
-    fn event(&mut self, value: &Value) {
+    fn event(&mut self, value: &Value) -> Result<()> {
+        let previous = self.owners.clone();
         match value["method"].as_str() {
             Some("Target.targetCreated" | "Target.targetInfoChanged") => self.update(value["params"]["targetInfo"].clone()),
             Some("Target.targetDestroyed") => {
@@ -127,6 +162,7 @@ impl Pages {
             }
             _ => {}
         }
+        self.persist_changes(&previous)
     }
 }
 
@@ -143,6 +179,8 @@ impl Drop for Observer {
 }
 impl Observer {
     pub(crate) async fn start(config: &Path, endpoint: &str, pages: Arc<Mutex<Pages>>) -> Result<Self> {
+        pages.lock().expect("Browser pages").restore(config)?;
+        let observer_config = config.to_owned();
         startup_stage("cdp_endpoint_discovery");
         let deadline = Duration::from_secs(crate::core::runtime_config::RuntimeConfig::load(config)?
             .task_policy.child_call_timeout_secs);
@@ -195,11 +233,21 @@ impl Observer {
                                         if let Some(reply) = pending.remove(&id) {
                                             let infos = value["result"]["targetInfos"].as_array()
                                                 .context("Browser observer target list absent")?.clone();
-                                            pages.lock().expect("Browser pages").replace(&infos);
+                                            pages.lock().expect("Browser pages").replace(&infos)?;
                                             let _ = reply.send(Ok(infos));
                                         }
                                     } else {
-                                        pages.lock().expect("Browser pages").event(&value);
+                                        pages.lock().expect("Browser pages").event(&value)?;
+                                        if value["method"] == "Target.targetCreated"
+                                            && value["params"]["targetInfo"]["targetId"].as_str()
+                                                .is_some_and(|id| pages.lock().expect("Browser pages").is_owned(id)) {
+                                            let config = observer_config.clone();
+                                            tokio::spawn(async move {
+                                                if let Err(error) = super::linux_browser::reconcile_ended_targets(&config).await {
+                                                    eprintln!("BROWSER_TURN_CLEANUP_FAILED: {error:#}");
+                                                }
+                                            });
+                                        }
                                         if matches!(value["method"].as_str(), Some("Target.targetCreated" | "Target.targetInfoChanged" | "Target.targetDestroyed")) { CHANGED.notify_one(); notify.notify_waiters(); }
                                     }
                                 }

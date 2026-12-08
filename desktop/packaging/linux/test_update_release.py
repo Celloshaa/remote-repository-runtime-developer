@@ -24,6 +24,24 @@ SPEC.loader.exec_module(UPDATER)
 
 
 class BrowserDisplayTests(unittest.TestCase):
+    def test_obsolete_housekeeping_removal_targets_only_exact_legacy_units(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            units = [root / "developer-runtime-housekeeping.timer", root / "developer-runtime-housekeeping.service"]
+            for path in units:
+                path.write_text("obsolete")
+            real_path = Path
+            def mapped(value):
+                return root if value == "/etc/systemd/system" else real_path(value)
+            with mock.patch.object(UPDATER, "Path", side_effect=mapped), mock.patch.object(UPDATER.subprocess, "run") as run:
+                UPDATER.remove_obsolete_housekeeping()
+                self.assertTrue(all(not path.exists() for path in units))
+                self.assertEqual(run.call_args_list[0].args[0], ["systemctl", "disable", "--now", *[path.name for path in units]])
+                self.assertEqual(run.call_args_list[1].args[0], ["systemctl", "daemon-reload"])
+                run.reset_mock()
+                UPDATER.remove_obsolete_housekeeping()
+                run.assert_not_called()
+
     def test_release_asset_transport_has_explicit_repository_and_asset_identity(self):
         url = "https://api.github.com/repos/owner/repo/releases/assets/7"
         self.assertEqual(UPDATER.artifact_identity(url, "7", "owner/repo", "release-asset"), "owner/repo")

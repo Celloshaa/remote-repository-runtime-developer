@@ -21,6 +21,7 @@ mod execution_target;
 #[cfg(windows)]
 mod generation_host;
 mod host_job;
+mod turn_resources;
 mod lease;
 #[cfg(target_os = "linux")]
 mod linux_browser;

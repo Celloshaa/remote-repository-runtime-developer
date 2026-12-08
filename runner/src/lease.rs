@@ -355,7 +355,6 @@ impl LeaseMap {
     pub(crate) fn enter_repository_work(
         &self,
         lease: &Arc<Lease>,
-        durable_job_running: bool,
     ) -> Result<WorkClaimPermit, WorkClaimFailure> {
         let token = lease.token();
         let repository = lease.canonical_repository.clone();
@@ -385,7 +384,7 @@ impl LeaseMap {
         if previous_generation.is_some_and(|generation| generation < claim.generation) {
             return Err(WorkClaimFailure::Superseded);
         }
-        if claim.active_calls != 0 || durable_job_running {
+        if claim.active_calls != 0 {
             return Err(WorkClaimFailure::Busy);
         }
 

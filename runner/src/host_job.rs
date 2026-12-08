@@ -107,6 +107,8 @@ pub(crate) struct ToolCorrelation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) turn_id: Option<String>,
     pub(crate) linked_event_id: String,
+    #[serde(default)]
+    pub(crate) turn_scoped: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1060,6 +1062,21 @@ pub fn running_jobs(config_dir: &Path, repository: &Path) -> Result<Vec<Job>> {
     Ok(jobs)
 }
 
+/// Only explicitly Turn-scoped jobs are eligible. Legacy/unclassified jobs survive.
+pub(crate) fn cleanup_ended_turns(config: &Path, repository: &Path) -> Result<()> {
+    let history = crate::repository_history::RepositoryHistory::open(config, repository)?;
+    for job in running_jobs(config, repository)? {
+        let Some(owner) = correlation(config, repository, &job.job_id)? else { continue; };
+        if !owner.turn_scoped { continue; }
+        let Some(turn_id) = owner.turn_id.as_deref() else { continue; };
+        if history.turn(&owner.session_id, turn_id)?.is_none_or(|turn| turn.status != "active") {
+            // request_stop validates the persisted job nonce/process identity under its lock.
+            request_stop(config, repository, &job.job_id)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn pending_terminal_jobs(config_dir: &Path, repository: &Path) -> Result<Vec<Job>> {
     let root = repository_state_dir(config_dir, repository)?;
     if !root.is_dir() {
@@ -1225,6 +1242,12 @@ pub(crate) fn start_with_correlation(
             bail!(
                 "managed execution idempotency_key is already bound to different command parameters"
             );
+        }
+        let stored_owner: Option<ToolCorrelation> = fs::read(directory.join("tool-correlation.json"))
+            .ok().map(|bytes| serde_json::from_slice(&bytes)).transpose()?;
+        if stored_owner.as_ref().is_some_and(|owner| owner.turn_scoped)
+            != correlation.as_ref().is_some_and(|owner| owner.turn_scoped) {
+            bail!("managed execution idempotency_key has a different resource lifetime");
         }
         return Ok(Start::Existing {
             status: status_unlocked(&directory, repository)?,
@@ -1771,6 +1794,32 @@ pub async fn run_helper(arguments: HelperArguments) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turn_resources_cleanup_stops_only_recorded_temporary_ended_turn_jobs() {
+        let root = std::env::temp_dir().join(format!("developer-resource-cleanup-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let temporary = test_running_job(&root, &root).unwrap();
+        let service = test_running_job(&root, &root).unwrap();
+        let legacy = test_running_job(&root, &root).unwrap();
+        let history = crate::repository_history::RepositoryHistory::open(&root, &root).unwrap();
+        history.ensure_conversation("chat", 1, "fixture").unwrap();
+        let (turn, _) = history.ensure_turn("chat", Some("one"), Some(b"work"), 2, None).unwrap();
+        for (job, turn_scoped) in [(&temporary, true), (&service, false)] {
+            let owner = ToolCorrelation {session_id:"chat".into(), turn_id:Some(turn.turn_id.clone()), linked_event_id:"event".into(), turn_scoped};
+            atomic_write(&job.directory.join("tool-correlation.json"), &serde_json::to_vec(&owner).unwrap()).unwrap();
+        }
+        cleanup_ended_turns(&root, &root).unwrap();
+        assert!(!temporary.directory.join(CANCEL_FILE).exists());
+        history.finalize_turn_with_state("chat", &turn.turn_id, 3, "completed", None).unwrap();
+        cleanup_ended_turns(&root, &root).unwrap();
+        cleanup_ended_turns(&root, &root).unwrap();
+        assert!(temporary.directory.join(CANCEL_FILE).exists());
+        assert!(!service.directory.join(CANCEL_FILE).exists());
+        assert!(!legacy.directory.join(CANCEL_FILE).exists());
+        drop((temporary, service, legacy));
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn idempotent_job_identity_cannot_alias_another_workspace_task() {

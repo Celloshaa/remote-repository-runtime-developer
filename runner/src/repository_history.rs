@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 const HISTORY_ROOT: &str = "repository-history";
 const DATABASE_FILE: &str = "history.sqlite3";
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 #[derive(Clone, Debug)]
 pub(crate) struct RepositoryHistory {
@@ -442,6 +442,15 @@ impl RepositoryHistory {
         started_at: u64,
         title: Option<&str>,
     ) -> Result<(TurnRecord, bool)> {
+        self.ensure_turn_identity(conversation_id, host_turn_hash, prompt_bytes, started_at, title, false)
+    }
+
+    /// Model-generated interaction IDs are not authoritative user-message boundaries.
+    pub(crate) fn ensure_turn_identity(
+        &self, conversation_id: &str, host_turn_hash: Option<&str>,
+        prompt_bytes: Option<&[u8]>, started_at: u64, title: Option<&str>,
+        reuse_active_prompt: bool,
+    ) -> Result<(TurnRecord, bool)> {
         validate_identity("conversation", conversation_id)?;
         if let Some(host_turn_hash) = host_turn_hash {
             validate_identity("host turn hash", host_turn_hash)?;
@@ -452,7 +461,7 @@ impl RepositoryHistory {
         }
         let prompt_sha256 = prompt_bytes.map(hash);
         let mut connection = self.connection()?;
-        let transaction = connection.transaction()?;
+        let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if let Some(host_turn_hash) = host_turn_hash {
             let existing = {
                 let mut statement = transaction.prepare(
@@ -486,6 +495,19 @@ impl RepositoryHistory {
                 }
                 transaction.commit()?;
                 return Ok((existing, false));
+            }
+        }
+        if reuse_active_prompt && let Some(prompt) = prompt_bytes {
+            let existing = transaction.query_row(
+                "SELECT turn_id, conversation_id, ordinal, started_at, completed_at, status,
+                        prompt_bytes, prompt_sha256, title, metadata_json FROM turns
+                 WHERE conversation_id=?1 AND status='active' AND deleted_at IS NULL
+                   AND prompt_bytes=?2 ORDER BY ordinal DESC LIMIT 1",
+                params![conversation_id, prompt], turn_record,
+            ).optional()?;
+            if let Some(turn) = existing {
+                transaction.commit()?;
+                return Ok((turn, false));
             }
         }
         let ordinal: i64 = transaction.query_row(
@@ -1848,6 +1870,25 @@ impl RepositoryHistory {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    pub(crate) fn browser_owners(&self) -> Result<Vec<(String, Value)>> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare("SELECT target_id, owner_json FROM browser_targets")?;
+        let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)))?;
+        rows.map(|row| { let (target, bytes) = row?; Ok((target, serde_json::from_slice(&bytes)?)) }).collect()
+    }
+
+    pub(crate) fn save_browser_owner(&self, target: &str, owner: Option<&Value>) -> Result<()> {
+        let connection = self.connection()?;
+        if let Some(owner) = owner {
+            connection.execute("INSERT INTO browser_targets(target_id, owner_json) VALUES(?1,?2)
+                ON CONFLICT(target_id) DO UPDATE SET owner_json=excluded.owner_json",
+                params![target, serde_json::to_vec(owner)?])?;
+        } else {
+            connection.execute("DELETE FROM browser_targets WHERE target_id=?1", [target])?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn handoff(&self) -> Result<Option<Value>> {
         let connection = self.connection()?;
         let bytes: Option<Vec<u8>> = connection
@@ -2386,6 +2427,10 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
          );
          CREATE INDEX IF NOT EXISTS idx_guidance_turn ON turn_guidance(turn_id, ordinal);
 
+         CREATE TABLE IF NOT EXISTS browser_targets(
+            target_id TEXT PRIMARY KEY,
+            owner_json BLOB NOT NULL
+         );
          CREATE TABLE IF NOT EXISTS repository_handoff(
             singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
             snapshot_json BLOB NOT NULL,
@@ -2394,7 +2439,7 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
          );",
     )?;
     match existing_version {
-        0..=7 => connection.pragma_update(None, "user_version", SCHEMA_VERSION)?,
+        0..=8 => connection.pragma_update(None, "user_version", SCHEMA_VERSION)?,
         SCHEMA_VERSION => {}
         _ => bail!("unsupported repository history schema version {existing_version}"),
     }
@@ -2696,6 +2741,44 @@ mod tests {
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
         let history = RepositoryHistory::open_key(&root, &"a".repeat(64)).unwrap();
         (root, history)
+    }
+
+    #[test]
+    fn turn_resources_model_ids_do_not_split_active_prompt_but_host_ids_do() {
+        let (root, history) = fixture();
+        history.ensure_conversation("chat", 1, "fixture").unwrap();
+        let (first, _) = history.ensure_turn_identity("chat", Some("model-one"), Some(b"same"), 2, None, true).unwrap();
+        let (retry, created) = history.ensure_turn_identity("chat", Some("model-two"), Some(b"same"), 3, None, true).unwrap();
+        assert!(!created);
+        assert_eq!(first.turn_id, retry.turn_id);
+        let (second, created) = history.ensure_turn_identity("chat", Some("trusted-new-message"), Some(b"same"), 4, None, false).unwrap();
+        assert!(created);
+        assert_ne!(first.turn_id, second.turn_id);
+        assert_eq!(history.turn("chat", &first.turn_id).unwrap().unwrap().status, "superseded_unfinalized");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn turn_resources_browser_ownership_survives_history_restart() {
+        let (root, history) = fixture();
+        let owner = serde_json::json!({"session":"chat","turn_id":"turn","repository":"/repo","project":null});
+        history.save_browser_owner("target", Some(&owner)).unwrap();
+        let reopened = RepositoryHistory::open_key(&root, &"a".repeat(64)).unwrap();
+        assert_eq!(reopened.browser_owners().unwrap(), vec![("target".into(), owner)]);
+        reopened.save_browser_owner("target", None).unwrap();
+        reopened.save_browser_owner("target", None).unwrap();
+        assert!(history.browser_owners().unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn turn_resources_comprehensive_documents_merge_without_erasing_current_context() {
+        let (root, history) = fixture();
+        let document = serde_json::json!({"goal":"owner task","continuity":"Exact evidence and next steps",
+            "onboarding":"Product, domain, architecture and operating references"});
+        history.replace_handoff(&document, 1).unwrap();
+        assert_eq!(history.handoff().unwrap().unwrap(), document);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

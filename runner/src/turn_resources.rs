@@ -1,0 +1,106 @@
+//! Turn resource reconciliation and non-secret process observations at existing lifecycle boundaries.
+use std::{collections::HashMap, path::Path, sync::{Mutex, OnceLock}, time::Instant};
+use serde_json::{Value, json};
+
+pub(crate) async fn reconcile(config: &Path) -> Vec<String> {
+    let mut errors = Vec::new();
+    match crate::workspace::list(config) {
+        Ok(workspaces) => for workspace in workspaces {
+            if let Some(root) = workspace["root"].as_str() {
+                if let Err(error) = crate::host_job::cleanup_ended_turns(config, Path::new(root)) {
+                    errors.push(format!("Managed job cleanup: {error:#}"));
+                }
+            }
+        },
+        Err(error) => errors.push(format!("Resource ownership discovery: {error:#}")),
+    }
+    #[cfg(target_os = "linux")]
+    if let Err(error) = crate::linux_browser::reconcile_ended_targets(config).await {
+        errors.push(format!("Browser cleanup: {error:#}"));
+    }
+    errors
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn snapshot(config: &Path, cleanup_errors: Vec<String>) -> Value {
+    type Samples = HashMap<u32, (u64, u64)>; // start ticks, CPU ticks; PID reuse is not a sample.
+    static PREVIOUS: OnceLock<Mutex<Option<(Instant, Samples)>>> = OnceLock::new();
+    let mut owner = HashMap::new();
+    if let Ok(workspaces) = crate::workspace::list(config) {
+        for workspace in workspaces {
+            let Some(root) = workspace["root"].as_str() else { continue; };
+            if let Ok(jobs) = crate::host_job::running_jobs(config, Path::new(root)) {
+                for job in jobs {
+                    if let Ok(Some(correlation)) = crate::host_job::correlation(config, Path::new(root), &job.job_id) {
+                        owner.insert(job.pid, json!({"job":job.job_id,"turn":correlation.turn_id,
+                            "lifetime":if correlation.turn_scoped {"turn"} else {"service_or_legacy"}}));
+                    }
+                }
+            }
+        }
+    }
+    // SAFETY: sysconf has no pointer arguments and does not mutate process state.
+    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
+    let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+    let now = Instant::now();
+    let mut previous = PREVIOUS.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner());
+    let elapsed = previous.as_ref().map(|(time, _)| now.duration_since(*time).as_secs_f64());
+    let mut samples = HashMap::new();
+    let mut processes = Vec::new();
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else { continue; };
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue; };
+            let Some((name, fields)) = process_fields(&stat) else { continue; };
+            let Some(cpu_ticks) = fields[11].parse::<u64>().ok().zip(fields[12].parse::<u64>().ok()).map(|(a,b)|a+b) else { continue; };
+            let Ok(start) = fields[19].parse::<u64>() else { continue; };
+            let Ok(rss) = fields[21].parse::<u64>() else { continue; };
+            if rss == 0 { continue; }
+            let cpu = previous.as_ref().and_then(|(_, samples)| samples.get(&pid))
+                .filter(|(old_start, _)| *old_start == start)
+                .and_then(|(_, old_cpu)| elapsed.filter(|seconds| *seconds > 0.0 && ticks > 0.0)
+                    .map(|seconds| (cpu_ticks.saturating_sub(*old_cpu) as f64 / ticks / seconds * 100.0 * 10.0).round()/10.0));
+            samples.insert(pid, (start, cpu_ticks));
+            // Names only: never command lines, environment, URLs, tokens or job commands.
+            let service = std::fs::read_to_string(entry.path().join("cgroup")).ok()
+                .and_then(|groups| groups.lines().flat_map(|line| line.split('/'))
+                    .find(|part| part.ends_with(".service")).map(str::to_owned));
+            processes.push(json!({"pid":pid,"name":name,"rss_bytes":rss*page_size,
+                "cpu_percent":cpu,"service":service,"owner":owner.get(&pid)}));
+        }
+    }
+    processes.sort_by_key(|row| std::cmp::Reverse(row["rss_bytes"].as_u64().unwrap_or(0)));
+    *previous = Some((now, samples));
+    json!({"cpu_interval_seconds":elapsed,"cpu_basis":"one logical CPU; null until two matching process samples",
+        "processes":processes,"cleanup_errors":cleanup_errors})
+}
+
+#[cfg(target_os = "linux")]
+fn process_fields(stat: &str) -> Option<(&str, Vec<&str>)> {
+    let open = stat.find('(')?;
+    let close = stat.rfind(')')?;
+    let fields = stat.get(close+2..)?.split_whitespace().collect::<Vec<_>>();
+    (fields.len() > 21).then(|| (&stat[open+1..close], fields))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn snapshot(_config: &Path, cleanup_errors: Vec<String>) -> Value {
+    json!({"processes":[],"availability":"Process telemetry is currently Linux-only","cleanup_errors":cleanup_errors})
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    #[test]
+    fn turn_resources_process_names_do_not_break_stat_identity_or_expose_arguments() {
+        let mut fields = vec!["0"; 22];
+        fields[0] = "S"; fields[11] = "10"; fields[12] = "20";
+        fields[19] = "100"; fields[21] = "200";
+        let stat = format!("123 (worker (one)) {}", fields.join(" "));
+        let (name, parsed) = process_fields(&stat).unwrap();
+        assert_eq!(name, "worker (one)");
+        assert_eq!(parsed[19], "100");
+        assert_eq!(parsed[21], "200");
+        assert!(process_fields("invalid").is_none());
+    }
+}
