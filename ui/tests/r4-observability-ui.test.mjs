@@ -44,7 +44,7 @@ test('8.5 Console preserves Oracle behavior without visible prose and adds live-
 test('R7C Handoff is one current structured document with no feed', () => {
   const handoff = readFileSync('ui/src/features/activity/HandoffPanel.tsx', 'utf8');
   assert.match(handoff, /Current repository state/);
-  assert.match(handoff, /One continuously updated structured document/);
+  assert.match(handoff, /Repository continuity and onboarding/);
   assert.match(handoff, /Next actions/);
   assert.match(handoff, /Completed/);
   assert.match(handoff, /Verification/);

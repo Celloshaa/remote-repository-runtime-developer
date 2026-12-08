@@ -77,7 +77,7 @@ test('repository observability exposes Console v4 and one current Handoff withou
 
   const handoff = readFileSync('ui/src/features/activity/HandoffPanel.tsx', 'utf8');
   assert.match(handoff, /Current repository state/);
-  assert.match(handoff, /One continuously updated structured document/);
+  assert.match(handoff, /Repository continuity and onboarding/);
   assert.match(handoff, /Next actions/);
   assert.match(handoff, /Relevant artifacts/);
 });

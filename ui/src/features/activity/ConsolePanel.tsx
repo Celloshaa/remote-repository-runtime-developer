@@ -420,7 +420,7 @@ export function ConsolePanel(props: Props) {
 
             <Show when={state.historyError}>{message=><div class="console-history-error" role="alert">{message()}</div>}</Show>
 
-            <Show when={selectedTurnId()}><button type="button" class="turn-back" onClick={() => setOpenTurns({})}>← All Turns</button></Show>
+            <Show when={selectedTurnId()}><button type="button" class="turn-back" onClick={() => { setOpenTurns({}); props.store.historyLink('console', null); }}>← All Turns</button></Show>
             <section class="turns" aria-label="Repository Conversation turns">
               <For each={pageTurnIds()}>
                 {(turnId) => {
@@ -561,7 +561,7 @@ export function ConsolePanel(props: Props) {
                           <h3>Progress against your task</h3>
                           <Show when={logs().some(item => item.kind === 'review')} fallback={<p>No model progress review has been recorded yet.</p>}>
                             <For each={logs().filter(item => item.kind === 'review').reverse()}>{item => {
-                              const review = () => props.store.repositoryLogItemDetail(item.item_id)?.detail?.review as JsonObject | undefined;
+                              const review = () => expandedItems()[item.item_id] ? props.store.repositoryLogItemDetail(item.item_id)?.detail?.review as JsonObject | undefined : undefined;
                               return <article class="progress-entry">
                                 <small>{exactTime(item.occurred_at)}</small><p>{item.summary}</p>
                                 <Show when={review()}><dl><For each={['decision','milestone','verification','blocker','continuation']}>{key =>
