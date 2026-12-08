@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 8135c8635c8d58a19d9b5f8c2d983a2534944903c37dd8f3f58d1812ee07ded0
+// sha256: 9aa008b5a8f62cd76d3804880b7f9971015aab602060a4f41c9015e9ca801878
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "8135c8635c8d58a19d9b5f8c2d983a2534944903c37dd8f3f58d1812ee07ded0";
+    "9aa008b5a8f62cd76d3804880b7f9971015aab602060a4f41c9015e9ca801878";
 pub const RELEASE_VERSION: &str = "2.5.18";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
@@ -231,7 +231,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "8135c8635c8d58a19d9b5f8c2d983a2534944903c37dd8f3f58d1812ee07ded0",
+        "contract_sha256": "9aa008b5a8f62cd76d3804880b7f9971015aab602060a4f41c9015e9ca801878",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.18"
       }
@@ -4340,6 +4340,10 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
           "minLength": 1,
           "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
           "type": "string"
+        },
+        "take_over": {
+          "description": "Use true only when the owner explicitly requests taking over an existing branch session. Requires branch. Transfers an idle lease to this conversation without changing files or Git state; the previous lease is closed before the new sole owner is opened. Active operations must finish or be stopped through existing execution controls first. Omit for normal branch isolation; never use to share a checkout between models.",
+          "type": "boolean"
         },
         "user_prompt": {
           "maxLength": 120000,
@@ -11225,6 +11229,8 @@ pub struct OpenRepositoryInput {
     pub repository: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub take_over: Option<bool>,
     pub user_prompt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_objective: Option<String>,

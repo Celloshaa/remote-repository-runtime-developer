@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 8135c8635c8d58a19d9b5f8c2d983a2534944903c37dd8f3f58d1812ee07ded0
+// sha256: 9aa008b5a8f62cd76d3804880b7f9971015aab602060a4f41c9015e9ca801878
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "8135c8635c8d58a19d9b5f8c2d983a2534944903c37dd8f3f58d1812ee07ded0";
+export const CONTRACT_SHA256 = "9aa008b5a8f62cd76d3804880b7f9971015aab602060a4f41c9015e9ca801878";
 export const RELEASE_VERSION = "2.5.18";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
@@ -146,7 +146,7 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "8135c8635c8d58a19d9b5f8c2d983a2534944903c37dd8f3f58d1812ee07ded0",
+        "contract_sha256": "9aa008b5a8f62cd76d3804880b7f9971015aab602060a4f41c9015e9ca801878",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.18"
       }
@@ -4256,6 +4256,10 @@ export const PUBLIC_TOOLS = [
           "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
           "type": "string"
         },
+        "take_over": {
+          "description": "Use true only when the owner explicitly requests taking over an existing branch session. Requires branch. Transfers an idle lease to this conversation without changing files or Git state; the previous lease is closed before the new sole owner is opened. Active operations must finish or be stopped through existing execution controls first. Omit for normal branch isolation; never use to share a checkout between models.",
+          "type": "boolean"
+        },
         "user_prompt": {
           "maxLength": 120000,
           "minLength": 1,
@@ -8046,6 +8050,7 @@ export interface OpenRepositoryInput {
   "known_handoff_sha256"?: string;
   "repository": string;
   "runner"?: string;
+  "take_over"?: boolean;
   "user_prompt": string;
   "work_objective"?: string;
   "work_title"?: string;

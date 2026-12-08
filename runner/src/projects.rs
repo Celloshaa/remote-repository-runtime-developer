@@ -1038,7 +1038,8 @@ pub(crate) fn register_ready_repository(
     repository: &Path,
     leases: &LeaseMap,
 ) -> Result<ManageProjectsOutput, ProjectFailure> {
-    if leases.live_leases().iter().any(|lease| lease.project_repository() == repository || lease.canonical_repository.as_path() == repository) {
+    if leases.live_leases().iter().any(|lease| lease.project_repository() == repository || lease.canonical_repository.as_path() == repository)
+        || crate::workspace::has_managed_branches(config_dir, repository)? {
         return Err(ProjectFailure::ProjectInUse);
     }
     let mut config = RuntimeConfig::load_or_default(config_dir)?;
@@ -1793,7 +1794,8 @@ pub async fn create_ready_repository(
             repository
         }
     };
-    if leases.live_leases().iter().any(|lease| lease.project_repository() == repository || lease.canonical_repository.as_path() == repository) {
+    if leases.live_leases().iter().any(|lease| lease.project_repository() == repository || lease.canonical_repository.as_path() == repository)
+        || crate::workspace::has_managed_branches(config_dir, &repository)? {
         return Err(ProjectFailure::ProjectInUse);
     }
     {
@@ -2631,6 +2633,9 @@ fn ensure_materialized_project(
     leases: &LeaseMap,
 ) -> Result<(), ProjectFailure> {
     let mut config = RuntimeConfig::load_or_default(config_dir)?;
+    if !config.projects.contains_key(project_name) && crate::workspace::has_managed_branches(config_dir, repository)? {
+        return Err(ProjectFailure::ProjectInUse);
+    }
     ensure_unique_registration(&config, project_name, repository)?;
     match config.projects.get_mut(project_name) {
         Some(project) => {
@@ -3451,6 +3456,10 @@ mod tests {
             assert!(matches!(result, Err(ProjectFailure::ProjectInUse)), "{result:?}");
         }
         assert!(matches!(ensure_materialized_project(&root, "Project", &alternate, &leases), Err(ProjectFailure::ProjectInUse)));
+        assert!(matches!(ensure_materialized_project(&root, "Other", &branch.root, &leases), Err(ProjectFailure::ProjectInUse)));
+        let create = serde_json::from_value::<ManageProjectsInput>(serde_json::json!({"action":"create","project":"Other","working_dirs":[branch.root]})).unwrap();
+        let ManageProjectsInput::Create(create) = create else { unreachable!() };
+        assert!(matches!(register_ready_repository(&root, create, &branch.root, &leases), Err(ProjectFailure::ProjectInUse)));
         assert!(branch.root.exists());
         assert_eq!(RuntimeConfig::load(&root).unwrap().projects["Project"].repository, repository.to_string_lossy());
         let mut config = RuntimeConfig::load(&root).unwrap();
