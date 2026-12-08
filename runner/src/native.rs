@@ -4846,6 +4846,8 @@ for line in sys.stdin:
         assert_ne!(la.canonical_repository, lb.canonical_repository);
         assert_eq!(a["repository"], json!(repository));
         assert_eq!(a["branch"], "feature/a");
+        assert_eq!(a["git"]["branch"], "feature/a");
+        assert_eq!(b["git"]["branch"], "feature/b");
         assert!(a["instructions"].as_str().unwrap().contains("Canonical Project policy"));
         let ha = repository_history(&runner, &la).unwrap();
         let hb = repository_history(&runner, &lb).unwrap();
@@ -4854,11 +4856,12 @@ for line in sys.stdin:
         }
         let alternate = root.join("alternate");
         std::fs::create_dir_all(&alternate).unwrap();
+        branch_fixture_git(&alternate, &["init", "--quiet", "--initial-branch=main"]);
         for args in [json!({"action":"delete","project":"Fixture"}),
             json!({"action":"set_working_dirs","project":"Fixture","working_dirs":[alternate]})] {
             let command = serde_json::from_value(args).unwrap();
-            assert!(matches!(crate::core::projects::manage(&root, command, &runner.leases),
-                Err(crate::core::projects::ProjectFailure::ProjectInUse)));
+            let result = crate::core::projects::manage(&root, command, &runner.leases);
+            assert!(matches!(result, Err(crate::core::projects::ProjectFailure::ProjectInUse)), "{result:?}");
         }
         let before = ha.turn_page(a["session_id"].as_str().unwrap(), None, 100).unwrap().0.len();
         let duplicate = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
@@ -4904,6 +4907,17 @@ for line in sys.stdin:
         assert!(repository_history_for_repository(&runner, &repository).unwrap().latest_conversation().unwrap().is_none());
         for lease in runner.leases.live_leases() { lease.runtime.close().await; }
         drop(runner);
+        let restarted = Runner::load(root.clone()).unwrap();
+        let recovered = dispatch_fixture_with_host_session(&restarted, OPEN_REPOSITORY,
+            json!({"repository":"Fixture","branch":"feature/a","interaction_id":Uuid::new_v4().to_string()}), "owner-a").await;
+        assert_ne!(recovered["isError"], true, "{recovered}");
+        let recovered = structured_content(&recovered);
+        assert_eq!(recovered["workspace"], a["workspace"]);
+        assert_eq!(recovered["session_id"], a["session_id"]);
+        assert_eq!(std::fs::read_to_string(la.canonical_repository.join("source.txt")).unwrap(), "branch A dirty");
+        assert_eq!(hb.turn(b["session_id"].as_str().unwrap(), b["turn_id"].as_str().unwrap()).unwrap().unwrap().status, "active");
+        for lease in restarted.leases.live_leases() { lease.runtime.close().await; }
+        drop(restarted);
         std::fs::remove_dir_all(root).unwrap();
     }
 

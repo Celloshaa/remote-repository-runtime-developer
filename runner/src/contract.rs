@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 6e51d8568d999ae96330cbb419b95a1d2a6dfa9a4f7d22676dcd6d928f515f37
+// sha256: b1805d5bfad4f9a0e792d58da63ead8acc67acfa7cec27feb5b2dfb6b5c10488
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "6e51d8568d999ae96330cbb419b95a1d2a6dfa9a4f7d22676dcd6d928f515f37";
+    "b1805d5bfad4f9a0e792d58da63ead8acc67acfa7cec27feb5b2dfb6b5c10488";
 pub const RELEASE_VERSION: &str = "2.5.17";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
@@ -231,7 +231,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "6e51d8568d999ae96330cbb419b95a1d2a6dfa9a4f7d22676dcd6d928f515f37",
+        "contract_sha256": "b1805d5bfad4f9a0e792d58da63ead8acc67acfa7cec27feb5b2dfb6b5c10488",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.17"
       }
@@ -4300,10 +4300,22 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Open one already-registered repository on an explicitly selected Runner and start exactly one Turn for this user interaction. The calling model MUST explicitly copy the current user message into user_prompt; ChatGPT does not supply it automatically. user_prompt is the sole product-level prompt ingress and is persisted immediately in the repository-scoped Conversation before any tool action. The response returns the current Handoff once, a bounded newest-first repository_artifacts page of registered Artifact descriptors with local-first access metadata, current Conversation context, newest 10 Turn headers with only the active Turn hydrated to its latest 20 compact log rows, and non-empty live execution awareness. Older registered Artifacts are paged directly with top-level query_history(scope=repository, view=artifacts); no discover_tools step or Prompt/Log hydration is required. Prefer local_path/local_url on the current Runner and use online_url only for remote access. Raw host conversation identifiers are never stored or exposed. Conversation identity persists independently of leases. Generic hosts must explicitly reuse conversation_id; ChatGPT uses host metadata, never a model-copied session identifier. On every open, repository-owned .developer/PROJECT_POLICY.md is read afresh and supplied as advisory repository policy alongside configured project instructions; it does not override system or developer instructions.",
+    "description": "Open one already-registered repository on an explicitly selected Runner and start exactly one Turn for this user interaction. The calling model MUST explicitly copy the current user message into user_prompt; ChatGPT does not supply it automatically. user_prompt is the sole product-level prompt ingress and is persisted immediately in the repository-scoped Conversation before any tool action. The response returns the current Handoff once, a bounded newest-first repository_artifacts page of registered Artifact descriptors with local-first access metadata, current Conversation context, newest 10 Turn headers with only the active Turn hydrated to its latest 20 compact log rows, and non-empty live execution awareness. Older registered Artifacts are paged directly with top-level query_history(scope=repository, view=artifacts); no discover_tools step or Prompt/Log hydration is required. Prefer local_path/local_url on the current Runner and use online_url only for remote access. Raw host conversation identifiers are never stored or exposed. Conversation identity persists independently of leases. Generic hosts must explicitly reuse conversation_id; ChatGPT uses host metadata, never a model-copied session identifier. On every open, repository-owned .developer/PROJECT_POLICY.md is read afresh and supplied as advisory repository policy alongside configured project instructions; it does not override system or developer instructions. An explicit branch uses a stable exclusive linked-worktree Workspace; different branches may work concurrently. Project policy and Shrimp remain shared; Turn/Handoff/history are Workspace-scoped. Missing branches require base_ref; no implicit Git integration or deployment occurs.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "base_ref": {
+          "description": "Explicit local ref/commit used only to create a missing branch. Never inferred or fetched. Invalid without branch or for an existing local branch.",
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string"
+        },
+        "branch": {
+          "description": "Explicit local Git branch bound to one exclusive Workspace. Omit for legacy repository behavior.",
+          "maxLength": 255,
+          "minLength": 1,
+          "type": "string"
+        },
         "conversation_id": {
           "description": "Generic MCP hosts: omit to create a conversation; pass the returned conversation_id to resume it across lease releases and restarts. ChatGPT host metadata resolves the conversation automatically; an explicit conflicting ID is rejected.",
           "minLength": 1,
@@ -4357,6 +4369,10 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
         {
           "additionalProperties": false,
           "properties": {
+            "branch": {
+              "description": "The explicitly assigned Git branch, when requested.",
+              "type": "string"
+            },
             "conversation": {
               "additionalProperties": false,
               "properties": {
@@ -11197,6 +11213,10 @@ impl OpenEphemeralWorkspaceOutput {
 #[serde(deny_unknown_fields)]
 pub struct OpenRepositoryInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interaction_id: Option<String>,
@@ -11214,6 +11234,16 @@ pub struct OpenRepositoryInput {
 
 impl OpenRepositoryInput {
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.base_ref.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "base_ref"));
+        }
+        if let Some(value0) = self.branch.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "branch"));
+        }
         if let Some(value0) = self.conversation_id.as_ref()
             && value0.chars().count() < 1
         {
@@ -11668,6 +11698,8 @@ pub enum OpenRepositoryOutputWorkspaceKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenRepositoryOutput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     pub conversation: OpenRepositoryOutputConversation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub critical_path: Option<OpenRepositoryOutputCriticalPath>,

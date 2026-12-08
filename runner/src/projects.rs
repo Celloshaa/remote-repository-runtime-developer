@@ -3436,6 +3436,7 @@ mod tests {
         let alternate = root.join("alternate");
         std::fs::create_dir_all(&repository).unwrap();
         std::fs::create_dir_all(&alternate).unwrap();
+        git_run(&alternate, &["init", "--quiet", "--initial-branch=main"], "alternate fixture init").unwrap();
         git_run(&repository, &["init", "--quiet", "--initial-branch=main"], "fixture init").unwrap();
         git_run(&repository, &["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "--quiet", "--allow-empty", "-m", "Fixture"], "fixture commit").unwrap();
         std::fs::write(root.join("runtime.json"), serde_json::to_vec(&serde_json::json!({
@@ -3446,11 +3447,20 @@ mod tests {
         assert!(leases.live_leases().is_empty());
         for args in [serde_json::json!({"action":"delete","project":"Project"}),
             serde_json::json!({"action":"set_working_dirs","project":"Project","working_dirs":[alternate]})] {
-            assert!(matches!(manage(&root, serde_json::from_value(args).unwrap(), &leases), Err(ProjectFailure::ProjectInUse)));
+            let result = manage(&root, serde_json::from_value(args).unwrap(), &leases);
+            assert!(matches!(result, Err(ProjectFailure::ProjectInUse)), "{result:?}");
         }
         assert!(matches!(ensure_materialized_project(&root, "Project", &alternate, &leases), Err(ProjectFailure::ProjectInUse)));
         assert!(branch.root.exists());
         assert_eq!(RuntimeConfig::load(&root).unwrap().projects["Project"].repository, repository.to_string_lossy());
+        let mut config = RuntimeConfig::load(&root).unwrap();
+        config.projects.insert("Unrelated".into(), ProjectConfig {
+            repository: alternate.to_string_lossy().into_owned(), workspace_id: None,
+            visible: true, instructions: String::new(), execution_target: None,
+        });
+        config.save(&root).unwrap();
+        manage(&root, serde_json::from_value(serde_json::json!({"action":"delete","project":"Unrelated"})).unwrap(), &leases).unwrap();
+        assert!(RuntimeConfig::load(&root).unwrap().projects.contains_key("Project"));
         std::fs::remove_dir_all(root).unwrap();
     }
 
