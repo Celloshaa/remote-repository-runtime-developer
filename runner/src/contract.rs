@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: b3cc9fe719ca7eb49bcf776de32736c2ab72e7ba06c8a7a39827bdf5e0b6d9b1
+// sha256: 7b283e300d3b6d478e66ee17a96681d32c742e5922bfc75cfaae06493b8d0270
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "b3cc9fe719ca7eb49bcf776de32736c2ab72e7ba06c8a7a39827bdf5e0b6d9b1";
+    "7b283e300d3b6d478e66ee17a96681d32c742e5922bfc75cfaae06493b8d0270";
 pub const RELEASE_VERSION: &str = "2.5.18";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
@@ -145,6 +145,8 @@ pub const TRANSPORT_ERRORS: [TransportError; 5] = [
     },
 ];
 
+pub const REPOSITORY_GIT_GUIDANCE: &str = "Git is the repository source workflow. Edit and commit in the assigned Workspace, then invoke publish_current_branch for same-branch origin publication. Developer manages Git authentication; gh is not required. GitHub MCP handles Actions, runs/jobs/logs/artifacts/releases and PR/issue collaboration, not repository source writes.";
+pub const GITHUB_SERVICE_GUIDANCE: &str = "GitHub MCP handles GitHub services and hosted delivery: Actions workflows, runs, jobs, logs, artifacts, releases, PR/issue collaboration and repository inspection. Git through Developer handles repository source and publication; gh is not required. Discover exact GitHub tools with provider=github. Developer supplies the owner Vault credential; only credential_unavailable means authentication is missing.";
 pub const CAPABILITY_TAXONOMY_JSON: &str = r#"[
   {
     "access": "Use runner_memory directly before opening a repository, or discover/invoke the same runner_memory authority from an open lease when the request depends on this machine.",
@@ -231,7 +233,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "b3cc9fe719ca7eb49bcf776de32736c2ab72e7ba06c8a7a39827bdf5e0b6d9b1",
+        "contract_sha256": "7b283e300d3b6d478e66ee17a96681d32c742e5922bfc75cfaae06493b8d0270",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.18"
       }
