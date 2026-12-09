@@ -1493,7 +1493,8 @@ fn owner_history_limit(
 pub(crate) fn owner_history_repository(
     runner: &Runner, project: &str, conversation: Option<&str>, turn: Option<&str>, item: Option<&str>,
 ) -> Result<std::path::PathBuf> {
-    let resolved = crate::core::resolve_repository(&runner.config_dir, project)?;
+    let resolved = crate::core::resolve_repository(&runner.config_dir, project)
+        .map_err(|_| anyhow::anyhow!("repository history project is unavailable"))?;
     if conversation.is_none() && turn.is_none() && item.is_none() { return Ok(resolved.canonical_repository); }
     let mut matched = None;
     for (root, _) in crate::workspace::project_roots(&runner.config_dir, project, &resolved.canonical_repository)? {
