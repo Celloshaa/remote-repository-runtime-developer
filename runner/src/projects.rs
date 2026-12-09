@@ -1050,6 +1050,7 @@ pub(crate) fn register_ready_repository(
         )));
     }
     ensure_unique_registration(&config, &input.project, repository)?;
+    crate::git_rules::onboard(repository)?;
     config.projects.insert(
         input.project,
         ProjectConfig {
@@ -1071,6 +1072,17 @@ pub fn manage(
 ) -> Result<ManageProjectsOutput, ProjectFailure> {
     input.validate().map_err(ProjectFailure::InvalidConfig)?;
     match input {
+        ManageProjectsInput::GetGitRuleset(input) => {
+            let root = project_repository_for_git(config_dir, &input.project)?;
+            let ruleset = crate::git_rules::load(&root)?;
+            Ok(serde_json::from_value(serde_json::json!({"kind":"git_ruleset","project":input.project,"ruleset":ruleset})).map_err(anyhow::Error::from)?)
+        }
+        ManageProjectsInput::SetGitRuleset(input) => {
+            let root = project_repository_for_git(config_dir, &input.project)?;
+            let rules = serde_json::from_value(serde_json::to_value(input.ruleset).map_err(anyhow::Error::from)?).map_err(anyhow::Error::from)?;
+            let ruleset = crate::git_rules::set(&root, rules)?;
+            Ok(serde_json::from_value(serde_json::json!({"kind":"git_ruleset","project":input.project,"ruleset":ruleset})).map_err(anyhow::Error::from)?)
+        }
         ManageProjectsInput::List(_) => list(config_dir, leases),
         ManageProjectsInput::Doctor(_) => Ok(serde_json::from_value(
             super::runtime_recovery::doctor(config_dir)?,
@@ -1257,6 +1269,7 @@ pub fn resolve_repository(
             };
             (canonical_repository, project_name, project)
         };
+    crate::git_rules::initialize_if_git(&canonical_repository)?;
     Ok(RepositorySnapshot {
         canonical_repository,
         project_name: project_name.clone(),
@@ -2197,6 +2210,7 @@ fn register_clone(
                 "project {project:?} is already registered to a different repository"
             )));
         }
+        crate::git_rules::onboard(repository)?;
         return Ok(project);
     }
     ensure_materialized_project(config_dir, &project, repository, leases)?;
@@ -2665,6 +2679,7 @@ fn ensure_materialized_project(
             );
         }
     }
+    crate::git_rules::onboard(repository)?;
     config.save(config_dir)?;
     Ok(())
 }
@@ -3563,4 +3578,39 @@ mod tests {
         }
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+/// Active Workspace publication intentionally does not reuse the lifecycle-only
+/// clean/Project-idle requirements of push_repository. Git pushes committed HEAD.
+pub(crate) fn publish_current_branch(config_dir: &Path, repository: &Path, assigned: Option<&str>) -> anyhow::Result<Value> {
+    fn error(error: ProjectFailure) -> anyhow::Error {
+        match error { ProjectFailure::InvalidConfig(message) => anyhow::anyhow!(message), ProjectFailure::Internal(error) => error, _ => anyhow::anyhow!("Git publication configuration is unavailable") }
+    }
+    let branch = current_branch(config_dir, repository).map_err(error)?;
+    if assigned.is_some_and(|assigned| assigned != branch) { anyhow::bail!("Workspace branch drift: reopen the assigned branch before publication"); }
+    crate::git_rules::load(repository)?; // Verify the canonical hook; Git invokes the evaluator.
+    let commit = product_git_output(config_dir, repository, &["rev-parse", "--verify", "HEAD^{commit}"], "committed HEAD inspection").map_err(error)?;
+    // Reject remotes with embedded credentials without surfacing their contents.
+    let remote = product_git_output(config_dir, repository, &["remote", "get-url", "origin"], "origin inspection").map_err(error)?;
+    if let Ok(url) = reqwest::Url::parse(&remote) && matches!(url.scheme(), "http" | "https") && (!url.username().is_empty() || url.password().is_some()) { anyhow::bail!("origin must not contain embedded credentials"); }
+    let push_remote = product_git_output(config_dir, repository, &["remote", "get-url", "--push", "origin"], "publication origin inspection").map_err(error)?;
+    if push_remote != remote { anyhow::bail!("origin fetch/push destinations differ; reconcile them explicitly before publication"); }
+    let tracking = format!("refs/remotes/origin/{branch}");
+    let expected_upstream = format!("refs/heads/{branch}");
+    if let Some(upstream) = product_git_output_optional(config_dir, repository, &["rev-parse", "--symbolic-full-name", "@{upstream}"]).map_err(error)?
+        && upstream != tracking { anyhow::bail!("current branch has an incompatible upstream; correct it explicitly before publication"); }
+    let advertised = product_git_output(config_dir, repository, &["ls-remote", "--heads", "origin", &expected_upstream], "origin branch discovery").map_err(error)?;
+    if !advertised.is_empty() {
+        let fetch_ref = format!("{expected_upstream}:{tracking}");
+        product_git_run(config_dir, repository, &["fetch", "--no-tags", "origin", &fetch_ref], "same-branch remote inspection").map_err(error)?;
+        let status = product_git_command(config_dir, repository).map_err(error)?
+            .args(["merge-base", "--is-ancestor", &tracking, &commit]).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+        if !status.success() { anyhow::bail!("origin branch is ahead or diverged; inspect it before deciding how to continue"); }
+    }
+    let reference = format!("refs/heads/{branch}:refs/heads/{branch}");
+    product_git_run(config_dir, repository, &["push", "--set-upstream", "origin", &reference], "same-branch publication (remote race or Git rules rejection; inspect before retrying)").map_err(error)?;
+    let verified = product_git_output(config_dir, repository, &["ls-remote", "--heads", "origin", &expected_upstream], "publication verification").map_err(error)?;
+    if verified.split_whitespace().next() != Some(&commit) { anyhow::bail!("origin changed during publication verification; inspect the remote state"); }
+    if current_branch(config_dir, repository).map_err(error)? != branch { anyhow::bail!("Workspace branch changed during publication"); }
+    Ok(serde_json::json!({"branch":branch,"commit":commit,"remote":"origin","published":true}))
 }

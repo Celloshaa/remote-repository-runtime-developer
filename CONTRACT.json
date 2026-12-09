@@ -2628,6 +2628,44 @@
         ],
         "type": "object"
       }
+    },
+    "publish_current_branch": {
+      "description": "Publish committed HEAD from the active repository Workspace to the same branch on origin. Developer derives repository, branch and credentials from the lease; gh is not required. The Turn and lease remain active. Dirty/untracked WIP is preserved. Uses normal Git push and repository Git rules; never stages, commits, switches, forces, merges or rebases. Fetch/inspect a rejected remote state before deciding the next action.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "remote": {
+            "const": "origin"
+          },
+          "published": {
+            "const": true
+          }
+        },
+        "required": [
+          "branch",
+          "commit",
+          "remote",
+          "published"
+        ],
+        "additionalProperties": false
+      }
     }
   },
   "lease": {
@@ -3021,7 +3059,7 @@
   },
   "nativeCatalog": {
     "configuredChildren": "runtime.json project server list; native child capabilities are preserved by default",
-    "filtering": "tool filtering is opt-in and requires an explicit architectural reason; Shrimp is intentionally limited to task-state tools so it cannot become a second planner",
+    "filtering": "Configured providers use ServerConfig.tools exact allowlists. Shrimp is task-state only. Shipped GitHub tools cover services/hosted delivery; source/ref writes use native Git, not GitHub API tools.",
     "planning": "Shrimp is the sole persistent task-state authority; the model owns planning and engineering-workflow owns methodology",
     "runnerOwned": [
       "shell",
@@ -3032,7 +3070,8 @@
       "verify_engineering",
       "manage_credentials",
       "manage_skills",
-      "gitnexus_readiness"
+      "gitnexus_readiness",
+      "publish_current_branch"
     ],
     "shellOrchestrationGuidance": "Use shell only for short bounded commands. Every indeterminate Runner-local install/download/compiler/host-process operation MUST use manage_execution. Repository verification/build/package/release with a valid GitHub Actions path MUST use the hosted workflow through GitHub MCP and MUST NOT use manage_execution. manage_execution is the only public asynchronous lifecycle for Runner-local work: retain the returned operation_ref and use wait/output/stop/update as needed. Required host-native Octofs owns repository file access. Developer PTYs use terminal__terminal_operate/list/get_info/close. Already-open Windows console/ConPTY sessions use manage_terminal list/read/send with stale-reference and process guards; never guess a terminal id or use SendKeys. Browser lifecycle/resources belong to Developer: models use only page-level chrome-devtools MCP tools, never shell/process discovery, browser/profile paths, executable paths, CDP URLs/ports or global tab enumeration. Browser page visibility/control/close is Work-Session scoped.",
     "skillTool": "load_skill reads packaged/project-consumed Developer skill resources from the instance skills directory",
@@ -5478,7 +5517,9 @@
         "repair": "Constrained pre-lease repair. Before mutation, copy runtime.json to a recovery backup. Remove only dangling server references, unavailable Skill memberships, invalid execution-target overrides, and unsupported top-level runtime keys that prevent validation; never delete repositories, credentials, Runner Memory, or task history.",
         "repository_sync_status": "Read-only Git handoff status. Supply exactly one of project (source) or github_repository (target lookup by canonical origin). Report branch/upstream, dirty/ahead/behind and incompatible operations without fetch or worktree mutation. Missing target may be cloned; existing unsafe or unregistered target is Blocked. Handoff: inspect/fetch/reinspect source; refuse dirty/diverged/no-upstream/conflicting operations; a clean committed-ahead source is published through push_repository, then re-inspected before source closure; end source session and confirm lease released; inspect target, clone if missing, fetch/prune and ff-only pull only clean behind matching branch/upstream; verify then start a new target session. Never rebind leases or automatically commit/force-push/reset/rebase/merge/discard. Source-unavailable is source-unverified and requires explicit owner/model continuation decision using previously observed canonical identity; never infer identity from path/name.",
         "reset_runtime": "Emergency pre-lease reset requiring confirm=reset_minimal. Back up runtime.json first, preserve every individually parseable Project registration, and replace server/Skill memberships with a minimal empty runtime. Never delete repository files, credentials, Runner Memory, or task history.",
-        "set_working_dirs": "project and working_dirs required; replacement must be exactly one existing canonical Git worktree root. Reject non-Git directories and nested subdirectories; preserve Project body/instructions/unrelated properties; reject removal/reassignment of any path pinned by live lease"
+        "set_working_dirs": "project and working_dirs required; replacement must be exactly one existing canonical Git worktree root. Reject non-Git directories and nested subdirectories; preserve Project body/instructions/unrelated properties; reject removal/reassignment of any path pinned by live lease",
+        "get_git_ruleset": "Return the shared repository Git rules. Supply project only; Developer resolves repository storage. Linked worktrees use the same rules.",
+        "set_git_ruleset": "Validate and atomically replace the complete shared Git ruleset and install the Developer pre-push adapter. No source commit, push or branch change. This is the explicit migration/repair path for existing hook configuration."
       },
       "annotations": {
         "destructiveHint": true,
@@ -5486,7 +5527,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "List, inspect, create, clone and safely onboard repositories on an explicitly selected username Runner. Public Edge requires runner routing metadata; a managed Runner path may omit it. For a brand-new repository use create with project only; Developer creates one new local folder named by project under the configured repository_root, initializes/publishes it safely, and registers it. To onboard one existing local folder use create with project plus working_dirs containing exactly that folder. To import an existing GitHub repository use clone_repository with owner/repository. For a read-only committed-source research snapshot use create_zip; it delegates to Git archive HEAD so untracked/ignored/generated files and uncommitted WIP are excluded without recursive copying. open_repository is only for repositories already registered by manage_projects; an ExecutionInProgress response means retry the same repository action after the short configuration transition, not switch to an Ephemeral Workspace. inspect_repository and list/list_remote_repositories remain read-only. initialize_repository/fetch_repository/pull_repository are recovery primitives; push_repository is an internal safe lifecycle/handoff publication primitive, not normal UI ceremony. delete removes registration only. repository_sync_status remains read-only handoff evidence. No lifecycle path force-pushes, rewrites history, discards local changes, or auto-commits arbitrary existing WIP.",
+      "description": "Manage registered repositories and native Git lifecycle. Git handles repository source; Developer manages Git authentication; gh is not required. Use get_git_ruleset/set_git_ruleset for shared repository Git rules. During active branch work use publish_current_branch through invoke; push_repository remains the separate safe lifecycle/handoff primitive. Existing create/clone/inspect/fetch/pull/sync actions retain their documented semantics. No action force-pushes, discards WIP or silently resolves conflicts.",
       "inputSchema": {
         "oneOf": [
           {
@@ -5936,6 +5977,124 @@
               "action"
             ],
             "type": "object"
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "get_git_ruleset"
+              },
+              "project": {
+                "type": "string",
+                "minLength": 1
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "project"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "set_git_ruleset"
+              },
+              "project": {
+                "type": "string",
+                "minLength": 1
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              },
+              "ruleset": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "version",
+                  "branches"
+                ],
+                "properties": {
+                  "version": {
+                    "type": "integer",
+                    "const": 1
+                  },
+                  "branches": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "selector",
+                        "creation_bases",
+                        "protected"
+                      ],
+                      "properties": {
+                        "selector": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "exact": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "required": [
+                                "exact"
+                              ]
+                            },
+                            {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "pattern": {
+                                  "type": "string",
+                                  "minLength": 2,
+                                  "description": "Anchored Rust regular expression (^...$). Matching multiple selectors is rejected."
+                                }
+                              },
+                              "required": [
+                                "pattern"
+                              ]
+                            }
+                          ]
+                        },
+                        "creation_bases": {
+                          "type": "array",
+                          "uniqueItems": true,
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "description": "Allowed local branch names for creation. Empty permits any explicitly supplied base. HEAD is resolved to its local symbolic branch; anonymous commits cannot satisfy a restricted base."
+                        },
+                        "protected": {
+                          "type": "boolean",
+                          "description": "Reject deletion of this branch. Non-fast-forward and cross-branch publication are always rejected by Developer."
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "required": [
+              "action",
+              "project",
+              "ruleset"
+            ]
           }
         ],
         "type": "object"
@@ -6410,6 +6569,97 @@
               "lease_held"
             ],
             "type": "object"
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "git_ruleset"
+              },
+              "project": {
+                "type": "string",
+                "minLength": 1
+              },
+              "ruleset": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "version",
+                  "branches"
+                ],
+                "properties": {
+                  "version": {
+                    "type": "integer",
+                    "const": 1
+                  },
+                  "branches": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "selector",
+                        "creation_bases",
+                        "protected"
+                      ],
+                      "properties": {
+                        "selector": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "exact": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "required": [
+                                "exact"
+                              ]
+                            },
+                            {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "pattern": {
+                                  "type": "string",
+                                  "minLength": 2,
+                                  "description": "Anchored Rust regular expression (^...$). Matching multiple selectors is rejected."
+                                }
+                              },
+                              "required": [
+                                "pattern"
+                              ]
+                            }
+                          ]
+                        },
+                        "creation_bases": {
+                          "type": "array",
+                          "uniqueItems": true,
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "description": "Allowed local branch names for creation. Empty permits any explicitly supplied base. HEAD is resolved to its local symbolic branch; anonymous commits cannot satisfy a restricted base."
+                        },
+                        "protected": {
+                          "type": "boolean",
+                          "description": "Reject deletion of this branch. Non-fast-forward and cross-branch publication are always rejected by Developer."
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "required": [
+              "kind",
+              "project",
+              "ruleset"
+            ]
           }
         ]
       },
@@ -7314,7 +7564,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Open one already-registered repository on an explicitly selected Runner and start exactly one Turn for this user interaction. The calling model MUST explicitly copy the current user message into user_prompt; ChatGPT does not supply it automatically. user_prompt is the sole product-level prompt ingress and is persisted immediately in the repository-scoped Conversation before any tool action. The response returns the current Handoff once, a bounded newest-first repository_artifacts page of registered Artifact descriptors with local-first access metadata, current Conversation context, newest 10 Turn headers with only the active Turn hydrated to its latest 20 compact log rows, and non-empty live execution awareness. Older registered Artifacts are paged directly with top-level query_history(scope=repository, view=artifacts); no discover_tools step or Prompt/Log hydration is required. Prefer local_path/local_url on the current Runner and use online_url only for remote access. Raw host conversation identifiers are never stored or exposed. Conversation identity persists independently of leases. Generic hosts must explicitly reuse conversation_id; ChatGPT uses host metadata, never a model-copied session identifier. On every open, repository-owned .developer/PROJECT_POLICY.md is read afresh and supplied as advisory repository policy alongside configured project instructions; it does not override system or developer instructions. An explicit branch uses a stable exclusive linked-worktree Workspace; different branches may work concurrently. Project policy and Shrimp remain shared; Turn/Handoff/history are Workspace-scoped. Missing branches require base_ref; no implicit Git integration or deployment occurs.",
+      "description": "Open one already-registered repository on an explicitly selected Runner and start exactly one Turn for this user interaction. The calling model MUST explicitly copy the current user message into user_prompt; ChatGPT does not supply it automatically. user_prompt is the sole product-level prompt ingress and is persisted immediately in the repository-scoped Conversation before any tool action. The response returns the current Handoff once, a bounded newest-first repository_artifacts page of registered Artifact descriptors with local-first access metadata, current Conversation context, newest 10 Turn headers with only the active Turn hydrated to its latest 20 compact log rows, and non-empty live execution awareness. Older registered Artifacts are paged directly with top-level query_history(scope=repository, view=artifacts); no discover_tools step or Prompt/Log hydration is required. Prefer local_path/local_url on the current Runner and use online_url only for remote access. Raw host conversation identifiers are never stored or exposed. Conversation identity persists independently of leases. Generic hosts must explicitly reuse conversation_id; ChatGPT uses host metadata, never a model-copied session identifier. On every open, repository-owned .developer/PROJECT_POLICY.md is read afresh and supplied as advisory repository policy alongside configured project instructions; it does not override system or developer instructions. An explicit branch uses a stable exclusive linked-worktree Workspace; different branches may work concurrently. Project policy and Shrimp remain shared; Turn/Handoff/history are Workspace-scoped. Missing branches require base_ref; no implicit Git integration or deployment occurs. Git is available for source work. Developer manages Git credentials. Repository Git rules are supplied automatically. Use publish_current_branch for the assigned branch and GitHub MCP for GitHub services/Actions; gh is not required.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -7362,13 +7612,13 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 255,
-            "description": "Explicit local Git branch bound to one exclusive Workspace. Omit for legacy repository behavior."
+            "description": "Optional exact local branch for an isolated, branch-bound Workspace. Repository Git rules apply. Never switch branches inside that Workspace. Omit to retain the existing repository-open behavior."
           },
           "base_ref": {
             "type": "string",
             "minLength": 1,
             "maxLength": 1024,
-            "description": "Explicit local ref/commit used only to create a missing branch. Never inferred or fetched. Invalid without branch or for an existing local branch."
+            "description": "Explicit base for a missing local branch, validated against repository Git rules. Required only for creation; rejected for an existing local branch. No implicit fetch or guessed base."
           },
           "take_over": {
             "type": "boolean",
@@ -8700,9 +8950,10 @@
     }
   },
   "repositoryGit": {
-    "normalWorkflow": "fetch/pull -> edit/test -> commit -> push using system Git; low-level GitHub blob/tree/ref APIs are emergency recovery only.",
-    "openFastPath": "open_repository is Git-agnostic: it requires an existing canonical directory registered by exactly one runtime.json Project. Git integrity/ref/origin fetching belongs to explicit materialize or ordinary Git operations.",
-    "ordinaryCredential": "Runner child processes receive an ordinary Git credential.helper through process environment. The installed repository-runner helper reads github.owner from the same protected Runner Vault managed by the canonical authenticated owner credential surface. Values travel through Git credential protocol input/output, never CLI arguments, repository remotes, logs, Activity or model responses. No repository-local credential config, duplicate token store, token rotation, GitHub connector or REST commit path is introduced."
+    "normalWorkflow": "Git is the repository source workflow. Edit and commit in the assigned Workspace, then invoke publish_current_branch for same-branch origin publication. Developer manages Git authentication; gh is not required. GitHub MCP handles Actions, runs/jobs/logs/artifacts/releases and PR/issue collaboration, not repository source writes.",
+    "openFastPath": "open_repository resolves the registered Project and assigned Workspace, initializes/validates the shared Git-local rules and managed pre-push adapter, and renders the effective rules. It never fetches or implicitly switches branches.",
+    "ordinaryCredential": "Runner child processes receive an ordinary Git credential.helper through process environment. The installed repository-runner helper reads github.owner from the same protected Runner Vault managed by the canonical authenticated owner credential surface. Values travel through Git credential protocol input/output, never CLI arguments, repository remotes, logs, Activity or model responses. No repository-local credential config, duplicate token store, token rotation, GitHub connector or REST commit path is introduced.",
+    "rules": "One version-1 JSON ruleset under the Git common directory: developer/ruleset.json. Every linked worktree uses the same Rust evaluator for creation, pre-push and model summary. The generic hook is a client guard; --no-verify bypasses it and is not a supported model publication path. No server security boundary is claimed."
   },
   "repositoryHistory": {
     "code": "Git is the code/history authority.",

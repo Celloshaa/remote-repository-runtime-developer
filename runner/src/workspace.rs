@@ -196,6 +196,7 @@ pub(crate) fn repository_branch(config_dir: &Path, project: &str, root: &Path, b
     let exists = Command::new("git").current_dir(root).args(["show-ref", "--verify", "--quiet", &reference]).status()?.success();
     if exists && base_ref.is_some() { bail!("base_ref is only valid when creating a missing local branch"); }
     if !exists && base_ref.is_none() { bail!("missing local branch {branch:?} requires an explicit base_ref"); }
+    crate::git_rules::load(root)?.check_branch(root, branch, if exists { None } else { base_ref })?;
     workspace.branch = Some(branch.to_owned());
     if git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok().as_deref() == Some(branch) {
         return Ok(workspace);

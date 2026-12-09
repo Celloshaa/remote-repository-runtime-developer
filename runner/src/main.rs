@@ -15,6 +15,7 @@ mod contract;
 mod core;
 mod digest;
 mod engineering;
+mod git_rules;
 mod events;
 mod execution_environment;
 mod execution_target;
@@ -107,6 +108,10 @@ fn run() -> Result<()> {
     #[cfg(target_os = "linux")]
     if linux_server::command(&arguments)? {
         return Ok(());
+    }
+
+    if arguments.first().map(String::as_str) == Some("git-rules") {
+        return git_rules::command(&arguments);
     }
 
     if arguments.first().map(String::as_str) == Some(PURGE_HISTORY) {

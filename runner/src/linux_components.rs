@@ -101,6 +101,7 @@ fn definitions(
                 "execution_binding":"host",
                 "command":github,
                 "args":["stdio","--toolsets=all"],
+                "tools":GITHUB_SERVICE_TOOLS,
                 "env":{},
                 "env_credentials":{"GITHUB_PERSONAL_ACCESS_TOKEN":crate::core::GITHUB_CREDENTIAL_ID}
             }))?,
@@ -340,6 +341,13 @@ mod tests {
             definitions["github"].args,
             ["stdio", "--toolsets=all"]
         );
+        let allowed = definitions["github"].tools.as_ref().unwrap();
+        for tool in ["actions_get", "actions_list", "actions_run_trigger", "get_job_logs", "list_releases", "get_release_by_tag", "issue_write", "pull_request_read", "pull_request_review_write", "get_repository_tree", "get_file_contents", "list_branches", "list_commits"] {
+            assert!(allowed.iter().any(|name| name == tool), "required GitHub service {tool}");
+        }
+        for tool in ["push_files", "create_or_update_file", "delete_file", "create_branch", "merge_pull_request", "update_pull_request_branch", "create_repository_ruleset", "assign_copilot_to_issue"] {
+            assert!(!allowed.iter().any(|name| name == tool), "Git source bypass {tool}");
+        }
         assert_eq!(
             definitions["github"].env_credentials["GITHUB_PERSONAL_ACCESS_TOKEN"],
             crate::core::GITHUB_CREDENTIAL_ID
@@ -433,3 +441,87 @@ mod tests {
         assert_eq!(next.env["DATA_DIR"], ".developer/planner");
     }
 }
+// Exact shipped service/collaboration catalog. Repository source/ref writes use
+// native Git and the shared GitRules evaluator, never a GitHub API source path.
+pub(crate) const GITHUB_SERVICE_TOOLS: &[&str] = &[
+    "actions_get",
+    "actions_list",
+    "actions_run_trigger",
+    "add_comment_to_pending_review",
+    "add_issue_comment",
+    "add_reply_to_pull_request_comment",
+    "create_pull_request",
+    "custom_properties_read",
+    "custom_properties_write",
+    "discussion_comment_write",
+    "dismiss_notification",
+    "get_code_quality_finding",
+    "get_code_scanning_alert",
+    "get_commit",
+    "get_dependabot_alert",
+    "get_discussion",
+    "get_discussion_comments",
+    "get_file_contents",
+    "get_gist",
+    "get_global_security_advisory",
+    "get_job_logs",
+    "get_label",
+    "get_latest_release",
+    "get_me",
+    "get_notification_details",
+    "get_release_by_tag",
+    "get_repository_tree",
+    "get_secret_scanning_alert",
+    "get_tag",
+    "get_team_members",
+    "get_teams",
+    "issue_read",
+    "issue_write",
+    "label_write",
+    "list_branches",
+    "list_code_scanning_alerts",
+    "list_commits",
+    "list_dependabot_alerts",
+    "list_discussion_categories",
+    "list_discussions",
+    "list_gists",
+    "list_global_security_advisories",
+    "list_issue_fields",
+    "list_issue_types",
+    "list_issues",
+    "list_label",
+    "list_notifications",
+    "list_org_repository_security_advisories",
+    "list_pull_requests",
+    "list_releases",
+    "list_repository_collaborators",
+    "list_repository_security_advisories",
+    "list_secret_scanning_alerts",
+    "list_starred_repositories",
+    "list_tags",
+    "manage_notification_subscription",
+    "manage_repository_notification_subscription",
+    "mark_all_notifications_read",
+    "projects_get",
+    "projects_list",
+    "projects_write",
+    "pull_request_read",
+    "pull_request_review_write",
+    "repository_ruleset_read",
+    "request_copilot_review",
+    "search_code",
+    "search_commits",
+    "search_issues",
+    "search_orgs",
+    "search_pull_requests",
+    "search_repositories",
+    "search_users",
+    "star_repository",
+    "sub_issue_write",
+    "unstar_repository",
+    "update_code_scanning_alert",
+    "update_dependabot_alert",
+    "update_issue_comment",
+    "update_pull_request",
+    "update_secret_scanning_alert",
+];

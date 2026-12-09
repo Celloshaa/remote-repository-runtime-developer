@@ -1367,7 +1367,7 @@ impl Runtime {
         }
         if matches!(
             tool,
-            "shell" | "load_skill" | "discover_tools" | "manage_terminal" | "verify_engineering"
+            "shell" | "load_skill" | "discover_tools" | "manage_terminal" | "verify_engineering" | "publish_current_branch"
         ) {
             let descriptor = self
                 .catalog
@@ -2332,7 +2332,7 @@ impl Runtime {
 
     fn provider_summary(provider: &str, tools: &str) -> String {
         match provider {
-            "github" => "Full GitHub repository and GitHub Actions integration for branches, commits, issues, pull requests, workflows, runs, jobs, logs, artifacts and releases. Discover the exact GitHub tool lazily; prefer this provider over shell, gh, manual REST or host-specific GitHub connectors.".into(),
+            "github" => "GitHub MCP handles services and hosted delivery: Actions workflows, runs, jobs, logs, artifacts, releases, PR/issue collaboration and repository inspection. Git through Developer handles repository source and publication; gh is not required.".into(),
             "gitnexus" => "Structural code-graph provider for dependencies, impact, call flows, routes/APIs and coordinated graph operations. Use gitnexus_readiness before graph-sensitive work when index freshness matters.".into(),
             "shrimp" => "Canonical persistent task authority for plans, task dependencies, execution guidance, progress and verification. Do not create a parallel plan or task store.".into(),
             "lsp" => "Language-intelligence provider for diagnostics, symbols, definitions, references, hierarchy, code actions, formatting and semantic rename edits.".into(),
@@ -2577,7 +2577,7 @@ impl Runtime {
         };
         let mut github = json!({"name": "GitHub MCP", "state": state});
         if matches!(state, "enabled" | "starting" | "ready") {
-            github["guidance"] = json!("Discover exact GitHub tools with provider=github. Developer injects the owner Vault credential. Treat only credential_unavailable as a credential problem. Use GitHub MCP for GitHub and hosted delivery operations, and the target updater for deployment.");
+            github["guidance"] = json!("Discover exact GitHub tools with provider=github. Developer injects the owner Vault credential. Treat only credential_unavailable as a credential problem. Use GitHub MCP for services and hosted delivery, Git through Developer for source/publication, and the target updater for deployment. gh is not required.");
         }
         cards.push(github);
         cards
@@ -3628,6 +3628,7 @@ fn runner_owned_catalog() -> Result<Vec<Tool>> {
     ];
     tools.push(contract_tool("discover_tools")?);
     tools.push(contract_tool("manage_execution")?);
+    tools.push(contract_tool("publish_current_branch")?);
     #[cfg(target_os = "linux")]
     tools.push(contract_tool("get_preview")?);
     tools.push(contract_tool("runner_memory")?);

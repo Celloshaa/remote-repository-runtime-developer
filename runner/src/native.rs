@@ -2646,6 +2646,10 @@ fn open_repository_output(
         session.id,
     );
 
+    if let Some(rules) = crate::git_rules::initialize_if_git(&lease.canonical_repository)? {
+        instructions.push_str("\n\nGit is available for repository source work. Developer manages Git credentials; gh is not required. Edit/commit in this Workspace and use publish_current_branch for its branch. GitHub MCP handles GitHub services, Actions and collaboration. Do not switch branches implicitly.\n");
+        instructions.push_str(&rules.summary());
+    }
     if let Some(branch) = &lease.workspace.branch {
         instructions.push_str(&format!("\n\nThis lease is bound to Git branch {branch:?} in an isolated repository Workspace. Operate only in this assigned branch Workspace; do not switch to or take over another branch. Merge/integration/deployment decisions come from repository policy and explicit owner instructions. Completing this Turn does not imply integration or deployment. On an explicit owner instruction to take over this branch, open_repository with take_over=true transfers an idle previous session without changing its files. Previous active work must stop first; never operate two owners in one branch Workspace."));
     }
@@ -3327,6 +3331,19 @@ async fn invoke_leased(
             ToolErrorContentCode::ToolNotFound,
             "tool is not present in this lease's immutable catalog",
         ));
+    }
+    if input.tool == "publish_current_branch" {
+        if !input.arguments.is_empty() { return Ok(tool_error(ToolErrorContentCode::InvalidConfig, "publish_current_branch derives all inputs from the active lease")); }
+        if lease.workspace.kind != crate::workspace::WorkspaceKind::Repository { return Ok(tool_error(ToolErrorContentCode::InvalidConfig, "publication requires a repository Workspace")); }
+        let _foreground = match lease.execution.enter_foreground() {
+            Ok(permit) => permit,
+            Err(conflict) => return Ok(execution_conflict(conflict, "publish_current_branch")),
+        };
+        let config = runner.config_dir.clone(); let root = lease.canonical_repository.clone(); let branch = lease.workspace.branch.clone();
+        return match tokio::task::spawn_blocking(move || crate::core::projects::publish_current_branch(&config, &root, branch.as_deref())).await? {
+            Ok(value) => structured(value),
+            Err(error) => Ok(tool_error(ToolErrorContentCode::InvalidConfig, &error.to_string())),
+        };
     }
     if input.tool == crate::runner_memory::TOOL_NAME {
         let arguments = input.arguments.clone();
@@ -4878,7 +4895,7 @@ for line in sys.stdin:
 
     #[tokio::test]
     #[cfg(target_os = "linux")]
-    async fn branch_workspace_concurrent_owners_history_and_preserved_reopen() {
+    async fn branch_workspace_concurrent_owners_history_and_preserved_reopen_git_rules() {
         let (root, repository, runner) = runner_fixture();
         crate::repository_policy::write(&repository, "Canonical Project policy").unwrap();
         let open = |branch: &str| json!({"repository":"Fixture","branch":branch,"base_ref":"main","interaction_id":Uuid::new_v4().to_string()});
@@ -4930,6 +4947,28 @@ for line in sys.stdin:
         assert_ne!(same["isError"], true, "{same}");
         assert_eq!(structured_content(&same)["lease"], a["lease"]);
         assert_eq!(structured_content(&same)["turn_id"], a["turn_id"]);
+        let current = branch_fixture_git(&repository, &["branch", "--show-current"]);
+        let rules = json!({"version":1,"branches":[
+            {"selector":{"exact":current},"creation_bases":[],"protected":true},
+            {"selector":{"pattern":"^feature/[a-z]+$"},"creation_bases":[current],"protected":false}]});
+        let installed = dispatch_fixture_with_host_session(&runner, MANAGE_PROJECTS,
+            json!({"action":"set_git_ruleset","project":"Fixture","ruleset":rules}), "owner-a").await;
+        assert_ne!(installed["isError"], true, "{installed}");
+        let effective = dispatch_fixture_with_host_session(&runner, MANAGE_PROJECTS,
+            json!({"action":"get_git_ruleset","project":"Fixture"}), "owner-a").await;
+        assert_eq!(structured_content(&effective)["ruleset"], rules);
+        assert_eq!(serde_json::to_value(crate::git_rules::load(&lb.canonical_repository).unwrap()).unwrap(), rules);
+        let remote = root.join("origin-fixture.git");
+        branch_fixture_git(&repository, &["init", "--bare", remote.to_str().unwrap()]);
+        branch_fixture_git(&repository, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        std::fs::write(la.canonical_repository.join("publication-wip.txt"), "preserve this dirty WIP").unwrap();
+        let published = dispatch_fixture_with_host_session(&runner, INVOKE, json!({
+            "lease":a["lease"],"work_session":a["work_session"],"tool":"publish_current_branch","arguments":{}}), "owner-a").await;
+        assert_ne!(published["isError"], true, "{published}");
+        assert_eq!(structured_content(&published)["branch"], "feature/a");
+        assert!(runner.leases.get(a["lease"].as_str().unwrap()).is_some());
+        assert_eq!(ha.turn(a["session_id"].as_str().unwrap(), a["turn_id"].as_str().unwrap()).unwrap().unwrap().status, "active");
+        assert_eq!(std::fs::read_to_string(la.canonical_repository.join("publication-wip.txt")).unwrap(), "preserve this dirty WIP");
         let active = runner.leases.enter_repository_work(&la).unwrap();
         let blocked_takeover = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
             json!({"repository":"Fixture","branch":"feature/a","take_over":true}), "owner-a-taken").await;

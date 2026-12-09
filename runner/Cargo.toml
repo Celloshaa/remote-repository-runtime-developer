@@ -23,6 +23,7 @@ semver.workspace = true
 flate2.workspace = true
 tar.workspace = true
 ring = "0.17.14"
+regex = "=1.13.1"
 libc.workspace = true
 chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
 base64 = "0.22.1"

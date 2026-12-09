@@ -1319,6 +1319,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "mime",
+ "regex",
  "reqwest",
  "ring",
  "rmcp",
