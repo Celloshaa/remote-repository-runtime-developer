@@ -4997,7 +4997,6 @@ Start-Sleep -Seconds 600
             "discover_tools",
             "manage_execution",
         ];
-        #[cfg(target_os = "linux")]
         expected.push("publish_current_branch");
         #[cfg(target_os = "linux")]
         expected.push("get_preview");
