@@ -116,6 +116,22 @@ fn definitions(
     Ok(servers)
 }
 
+fn matches_previous_bundle(
+    name: &str,
+    previous: Option<&ServerConfig>,
+    existing: &ServerConfig,
+    version: Option<&str>,
+) -> Result<bool> {
+    let Some(mut expected) = previous.cloned() else { return Ok(false); };
+    // 2.5.19 replaces the bundle's former unfiltered GitHub catalog. The
+    // receipt owns the old paths; every other configuration field must match.
+    if name == "github" && existing.tools.is_none()
+        && version.and_then(|v| semver::Version::parse(v).ok())
+            .is_some_and(|v| v < semver::Version::new(2, 5, 19))
+    { expected.tools = None; }
+    Ok(serde_json::to_value(expected)? == serde_json::to_value(existing)?)
+}
+
 fn preserve_supported_owner_override(
     name: &str,
     previous: Option<&ServerConfig>,
@@ -203,7 +219,8 @@ pub(crate) fn configure(
         manifest_path.to_string_lossy().into_owned(),
     );
     let mut next = definitions(&resources, true)?;
-    let previous = crate::components::active_receipt(config, BUNDLE_ID)
+    let previous_receipt = crate::components::active_receipt(config, BUNDLE_ID);
+    let previous = previous_receipt.as_ref()
         .map(|receipt| definitions(&receipt.resources, false))
         .transpose()?
         .unwrap_or_default();
@@ -212,12 +229,8 @@ pub(crate) fn configure(
         if let Some(existing) = runtime.servers.get(name) {
             let actual = serde_json::to_value(existing)?;
             if actual != serde_json::to_value(&*server)?
-                && previous
-                    .get(name)
-                    .map(serde_json::to_value)
-                    .transpose()?
-                    .as_ref()
-                    != Some(&actual)
+                && !matches_previous_bundle(name, previous.get(name), existing,
+                    previous_receipt.as_ref().map(|receipt| receipt.version.as_str()))?
                 && !preserve_supported_owner_override(
                     name,
                     previous.get(name),
@@ -342,6 +355,15 @@ mod tests {
             ["stdio", "--toolsets=all"]
         );
         let allowed = definitions["github"].tools.as_ref().unwrap();
+        let shipped = &definitions["github"];
+        let mut old = shipped.clone(); old.tools = None;
+        assert!(matches_previous_bundle("github", Some(shipped), &old, Some("2.5.18+fixture")).unwrap());
+        assert!(!matches_previous_bundle("github", Some(shipped), &old, Some("2.5.19+fixture")).unwrap());
+        assert!(matches_previous_bundle("github", Some(shipped), shipped, Some("2.5.19+fixture")).unwrap());
+        old.args.push("--owner-customization".into());
+        assert!(!matches_previous_bundle("github", Some(shipped), &old, Some("2.5.18+fixture")).unwrap());
+        old.args.pop(); old.tools = Some(vec!["push_files".into()]);
+        assert!(!matches_previous_bundle("github", Some(shipped), &old, Some("2.5.18+fixture")).unwrap());
         for tool in ["actions_get", "actions_list", "actions_run_trigger", "get_job_logs", "list_releases", "get_release_by_tag", "issue_write", "pull_request_read", "pull_request_review_write", "get_repository_tree", "get_file_contents", "list_branches", "list_commits"] {
             assert!(allowed.iter().any(|name| name == tool), "required GitHub service {tool}");
         }
