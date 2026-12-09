@@ -67,7 +67,7 @@ impl Ruleset {
     }
     pub(crate) fn validate(&self) -> Result<()> {
         if self.version != 1 || self.branches.is_empty() { bail!("Git rules require version 1 and at least one branch rule"); }
-        for (i, rule) in self.branches.iter().enumerate() {
+        for rule in &self.branches {
             match &rule.selector {
                 Selector::Exact(v) => branch_name(&v.exact)?,
                 Selector::Pattern(v) => { pattern(&v.pattern)?; }
@@ -77,22 +77,43 @@ impl Ruleset {
                 branch_name(base)?;
                 if !bases.insert(base) { bail!("duplicate creation base"); }
             }
-            for other in &self.branches[..i] {
-                if serde_json::to_value(&rule.selector)? == serde_json::to_value(&other.selector)? {
-                    bail!("duplicate branch selector");
-                }
-                let exact = match (&rule.selector, &other.selector) {
-                    (Selector::Exact(v), _) => Some((&v.exact, &other.selector)),
-                    (_, Selector::Exact(v)) => Some((&v.exact, &rule.selector)), _ => None,
-                };
-                if let Some((name, selector)) = exact && selector.matches(name)? { bail!("ambiguous branch selectors"); }
-            }
         }
+        self.validate_selector_languages()?;
         for rule in &self.branches {
             for base in &rule.creation_bases { self.rule(base).context("creation base is not an allowed branch")?; }
         }
         // Same bootstrap bound as repository policy: both are rendered into model context.
         if serde_json::to_vec_pretty(self)?.len() > crate::repository_policy::MAX_BYTES { bail!("Git rules exceed the 8 KiB repository instruction boundary"); }
+        Ok(())
+    }
+    // Explore the regex engine's finite state graph once at installation. This
+    // proves selectors disjoint, including regex/regex overlap, without samples
+    // or a second rule evaluator. Empty-only selector languages are unusable.
+    fn validate_selector_languages(&self) -> Result<()> {
+        use regex_automata::{dfa::{dense, Automaton}, Input, MatchKind, Anchored};
+        use std::collections::{HashSet, VecDeque};
+        let patterns = self.branches.iter().map(|rule| match &rule.selector {
+            Selector::Exact(v) => format!(r"\A(?:{})\z", regex::escape(&v.exact)),
+            Selector::Pattern(v) => format!(r"\A(?:{})\z", v.pattern),
+        }).collect::<Vec<_>>();
+        let dfa = dense::Builder::new().configure(dense::Config::new().match_kind(MatchKind::All))
+            .build_many(&patterns).context("branch selectors cannot be validated")?;
+        let start = dfa.start_state_forward(&Input::new(b"").anchored(Anchored::Yes))?;
+        let mut visited = HashSet::from([(start, false)]);
+        let mut queue = VecDeque::from([(start, false)]);
+        let mut matched = vec![false; patterns.len()];
+        while let Some((state, nonempty)) = queue.pop_front() {
+            let end = dfa.next_eoi_state(state);
+            if nonempty && dfa.is_match_state(end) {
+                if dfa.match_len(end) != 1 { bail!("ambiguous branch selectors"); }
+                matched[dfa.match_pattern(end, 0).as_usize()] = true;
+            }
+            for byte in 0..=u8::MAX {
+                let next = dfa.next_state(state, byte);
+                if !dfa.is_dead_state(next) && visited.insert((next, true)) { queue.push_back((next, true)); }
+            }
+        }
+        if matched.contains(&false) { bail!("branch selector cannot match a non-empty name"); }
         Ok(())
     }
     fn rule(&self, branch: &str) -> Result<&BranchRule> {
@@ -284,6 +305,15 @@ mod tests {
         assert!(set(&root, bad).is_err());
         let mut ambiguous = installed.clone(); ambiguous.branches[1].selector = Selector::Pattern(Pattern {pattern:"^protected-.+$".into()});
         assert!(set(&root, ambiguous).is_err());
+        let mut ambiguous = installed.clone();
+        let mut overlapping = ambiguous.branches[1].clone();
+        overlapping.selector = Selector::Pattern(Pattern {pattern:"^feature/[a-z]+$".into()});
+        ambiguous.branches.push(overlapping);
+        assert!(set(&root, ambiguous).is_err());
+        let mut impossible = installed.clone();
+        impossible.branches[1].selector = Selector::Pattern(Pattern {pattern:"^$".into()});
+        assert!(set(&root, impossible).is_err());
+        assert_eq!(before, fs::read(directory(&root).unwrap().join("ruleset.json")).unwrap());
         #[cfg(unix)] {
             use std::os::unix::fs::PermissionsExt;
             let hook = directory(&root).unwrap().join("hooks/pre-push");

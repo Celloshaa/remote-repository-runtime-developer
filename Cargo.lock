@@ -1320,6 +1320,7 @@ dependencies = [
  "libc",
  "mime",
  "regex",
+ "regex-automata",
  "reqwest",
  "ring",
  "rmcp",
