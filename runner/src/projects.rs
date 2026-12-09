@@ -3608,7 +3608,7 @@ pub(crate) fn publish_current_branch(config_dir: &Path, repository: &Path, assig
         if !status.success() { anyhow::bail!("origin branch is ahead or diverged; inspect it before deciding how to continue"); }
     }
     let reference = format!("refs/heads/{branch}:refs/heads/{branch}");
-    product_git_run(config_dir, repository, &["push", "--set-upstream", "origin", &reference], "same-branch publication (remote race or Git rules rejection; inspect before retrying)").map_err(error)?;
+    product_git_run(config_dir, repository, &["push", "--no-follow-tags", "--recurse-submodules=no", "--set-upstream", "origin", &reference], "same-branch publication (remote race or Git rules rejection; inspect before retrying)").map_err(error)?;
     let verified = product_git_output(config_dir, repository, &["ls-remote", "--heads", "origin", &expected_upstream], "publication verification").map_err(error)?;
     if verified.split_whitespace().next() != Some(&commit) { anyhow::bail!("origin changed during publication verification; inspect the remote state"); }
     if current_branch(config_dir, repository).map_err(error)? != branch { anyhow::bail!("Workspace branch changed during publication"); }

@@ -1213,6 +1213,8 @@ fn render_rust(
         entries.join(", ")
     ));
     lines.push(String::new());
+    lines.push(format!("pub const REPOSITORY_GIT_GUIDANCE: &str = {};", q(path(contract, "/repositoryGit/normalWorkflow")?)?));
+    lines.push(format!("pub const GITHUB_SERVICE_GUIDANCE: &str = {};", q(path(contract, "/repositoryGit/githubGuidance")?)?));
     lines.push(format!(
         "pub const CAPABILITY_TAXONOMY_JSON: &str = {};",
         rust_raw(path(contract, "/capabilityTaxonomy")?)?

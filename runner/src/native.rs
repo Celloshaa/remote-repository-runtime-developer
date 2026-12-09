@@ -2647,7 +2647,9 @@ fn open_repository_output(
     );
 
     if let Some(rules) = crate::git_rules::initialize_if_git(&lease.canonical_repository)? {
-        instructions.push_str("\n\nGit is available for repository source work. Developer manages Git credentials; gh is not required. Edit/commit in this Workspace and use publish_current_branch for its branch. GitHub MCP handles GitHub services, Actions and collaboration. Do not switch branches implicitly.\n");
+        instructions.push_str("\n\n");
+        instructions.push_str(crate::contract::REPOSITORY_GIT_GUIDANCE);
+        instructions.push_str("\n");
         instructions.push_str(&rules.summary());
     }
     if let Some(branch) = &lease.workspace.branch {
@@ -4958,6 +4960,13 @@ for line in sys.stdin:
             json!({"action":"get_git_ruleset","project":"Fixture"}), "owner-a").await;
         assert_eq!(structured_content(&effective)["ruleset"], rules);
         assert_eq!(serde_json::to_value(crate::git_rules::load(&lb.canonical_repository).unwrap()).unwrap(), rules);
+        let forbidden = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
+            json!({"repository":"Fixture","branch":"invalid-fixture","base_ref":current}), "invalid-owner").await;
+        assert_eq!(forbidden["isError"], true, "{forbidden}");
+        assert!(crate::workspace::repository_branch(&root, "Fixture", &repository, Some("feature/rejected"), Some("feature/a")).is_err());
+        let allowed = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
+            json!({"repository":"Fixture","branch":"feature/c","base_ref":current}), "owner-c").await;
+        assert_ne!(allowed["isError"], true, "{allowed}");
         let remote = root.join("origin-fixture.git");
         branch_fixture_git(&repository, &["init", "--bare", remote.to_str().unwrap()]);
         branch_fixture_git(&repository, &["remote", "add", "origin", remote.to_str().unwrap()]);

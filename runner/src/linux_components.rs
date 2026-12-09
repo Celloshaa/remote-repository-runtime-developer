@@ -312,7 +312,7 @@ mod tests {
         }
     }
     #[test]
-    fn bundle_provider_bindings_keep_files_on_host_and_terminal_in_repository() {
+    fn bundle_provider_bindings_keep_files_on_host_and_terminal_in_repository_git_rules() {
         let resources = [
             "node", "browser", "gitnexus", "shrimp", "terminal", "github", "octofs", "mcpls",
         ]

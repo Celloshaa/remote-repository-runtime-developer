@@ -184,14 +184,20 @@ fn install_hook(root: &Path, directory: &Path) -> Result<()> {
 fn verify_hook(root: &Path, directory: &Path) -> Result<()> {
     let hooks = directory.join("hooks"); normal(&hooks, true)?;
     let path = hooks.join("pre-push"); normal(&path, false)?;
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt;
+        if fs::metadata(&path)?.permissions().mode() & 0o777 != 0o755 { bail!("Developer pre-push hook is not executable as installed; use set_git_ruleset to repair it"); }
+    }
+    if fs::metadata(&path)?.len() != adapter()?.len() as u64 { bail!("Developer pre-push hook content is inconsistent; use set_git_ruleset to repair it"); }
     if git(root, &["config", "--path", "--get", "core.hooksPath"])? != hooks.to_string_lossy() || fs::read_to_string(path)? != adapter()? { bail!("Developer Git hook configuration is inconsistent; use set_git_ruleset to reinstall it explicitly"); }
     Ok(())
 }
-pub(crate) fn load(root: &Path) -> Result<Ruleset> {
+pub(crate) fn load(root: &Path) -> Result<Ruleset> { load_installed(root, false) }
+
+fn load_installed(root: &Path, onboarding: bool) -> Result<Ruleset> {
     let directory = directory(root)?; let _lock = lock(&directory)?;
     let path = directory.join("ruleset.json");
     if !path.exists() {
-        if Command::new(crate::platform::git_program(None)).current_dir(root).args(["config", "--get", "core.hooksPath"]).output()?.status.success() { bail!("existing Git hooks require explicit migration through set_git_ruleset"); }
+        if !onboarding && Command::new(crate::platform::git_program(None)).current_dir(root).args(["config", "--get", "core.hooksPath"]).output()?.status.success() { bail!("existing Git hooks require explicit migration through set_git_ruleset"); }
         let rules = Ruleset::unrestricted();
         install_hook(root, &directory)?;
         atomic(&path, &serde_json::to_vec_pretty(&rules)?)?;
@@ -239,7 +245,9 @@ mod tests {
         command(&root, &["init", "--quiet", "--initial-branch=protected-fixture"]);
         command(&root, &["config", "user.name", "Fixture"]);
         command(&root, &["config", "user.email", "fixture@example.invalid"]);
-        command(&root, &["commit", "--quiet", "--allow-empty", "-m", "Fixture"]);
+        fs::write(root.join("tracked.txt"), b"baseline").unwrap();
+        command(&root, &["add", "tracked.txt"]);
+        command(&root, &["commit", "--quiet", "-m", "Fixture"]);
         root
     }
     fn restricted() -> Ruleset {
@@ -276,6 +284,13 @@ mod tests {
         assert!(set(&root, bad).is_err());
         let mut ambiguous = installed.clone(); ambiguous.branches[1].selector = Selector::Pattern(Pattern {pattern:"^protected-.+$".into()});
         assert!(set(&root, ambiguous).is_err());
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            let hook = directory(&root).unwrap().join("hooks/pre-push");
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(load(&branch).is_err());
+            set(&root, installed.clone()).unwrap();
+        }
         command(&root, &["config", "core.hooksPath", ".wrong-hooks"]);
         assert!(load(&branch).is_err());
         set(&root, installed).unwrap();
@@ -328,9 +343,14 @@ mod tests {
         let head = command(&root, &["rev-parse", "HEAD"]);
         fs::write(root.join("untracked-wip.txt"), b"newer private WIP\0\xff").unwrap();
         let wip = fs::read(root.join("untracked-wip.txt")).unwrap();
+        fs::write(root.join("tracked.txt"), b"newer tracked WIP").unwrap();
+        let tracked = fs::read(root.join("tracked.txt")).unwrap();
+        let index = fs::read(root.join(".git/index")).unwrap();
         assert!(push("refs/heads/feature/alpha:refs/heads/feature/alpha").status.success());
         let published = crate::core::projects::publish_current_branch(&config, &root, Some("feature/alpha")).unwrap();
         assert_eq!(published["commit"], head);
+        assert_eq!(fs::read(root.join("tracked.txt")).unwrap(), tracked);
+        assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
         assert_eq!(fs::read(root.join("untracked-wip.txt")).unwrap(), wip);
         assert_eq!(command(&root, &["rev-parse", "HEAD"]), head);
         // Native path must reject a remote advance, not rewrite it or require clean WIP.
@@ -349,8 +369,6 @@ mod tests {
 /// registered repositories with bespoke hooks instead migrate through set.
 pub(crate) fn onboard(root: &Path) -> Result<()> {
     if !root.join(".git").exists() { return Ok(()); }
-    let directory = directory(root)?;
-    if directory.join("ruleset.json").symlink_metadata().is_ok() { load(root)?; }
-    else { set(root, Ruleset::unrestricted())?; }
+    load_installed(root, true)?;
     Ok(())
 }

@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 9aa008b5a8f62cd76d3804880b7f9971015aab602060a4f41c9015e9ca801878
+// sha256: b3cc9fe719ca7eb49bcf776de32736c2ab72e7ba06c8a7a39827bdf5e0b6d9b1
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "9aa008b5a8f62cd76d3804880b7f9971015aab602060a4f41c9015e9ca801878";
+    "b3cc9fe719ca7eb49bcf776de32736c2ab72e7ba06c8a7a39827bdf5e0b6d9b1";
 pub const RELEASE_VERSION: &str = "2.5.18";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
@@ -231,7 +231,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "9aa008b5a8f62cd76d3804880b7f9971015aab602060a4f41c9015e9ca801878",
+        "contract_sha256": "b3cc9fe719ca7eb49bcf776de32736c2ab72e7ba06c8a7a39827bdf5e0b6d9b1",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.18"
       }
@@ -1069,7 +1069,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "List, inspect, create, clone and safely onboard repositories on an explicitly selected username Runner. Public Edge requires runner routing metadata; a managed Runner path may omit it. For a brand-new repository use create with project only; Developer creates one new local folder named by project under the configured repository_root, initializes/publishes it safely, and registers it. To onboard one existing local folder use create with project plus working_dirs containing exactly that folder. To import an existing GitHub repository use clone_repository with owner/repository. For a read-only committed-source research snapshot use create_zip; it delegates to Git archive HEAD so untracked/ignored/generated files and uncommitted WIP are excluded without recursive copying. open_repository is only for repositories already registered by manage_projects; an ExecutionInProgress response means retry the same repository action after the short configuration transition, not switch to an Ephemeral Workspace. inspect_repository and list/list_remote_repositories remain read-only. initialize_repository/fetch_repository/pull_repository are recovery primitives; push_repository is an internal safe lifecycle/handoff publication primitive, not normal UI ceremony. delete removes registration only. repository_sync_status remains read-only handoff evidence. No lifecycle path force-pushes, rewrites history, discards local changes, or auto-commits arbitrary existing WIP.",
+    "description": "Manage registered repositories and native Git lifecycle. Git handles repository source; Developer manages Git authentication; gh is not required. Use get_git_ruleset/set_git_ruleset for shared repository Git rules. During active branch work use publish_current_branch through invoke; push_repository remains the separate safe lifecycle/handoff primitive. Existing create/clone/inspect/fetch/pull/sync actions retain their documented semantics. No action force-pushes, discards WIP or silently resolves conflicts.",
     "inputSchema": {
       "oneOf": [
         {
@@ -1517,6 +1517,124 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
           },
           "required": [
             "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "get_git_ruleset"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "project"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "set_git_ruleset"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "ruleset": {
+              "additionalProperties": false,
+              "properties": {
+                "branches": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "creation_bases": {
+                        "description": "Allowed local branch names for creation. Empty permits any explicitly supplied base. HEAD is resolved to its local symbolic branch; anonymous commits cannot satisfy a restricted base.",
+                        "items": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": true
+                      },
+                      "protected": {
+                        "description": "Reject deletion of this branch. Non-fast-forward and cross-branch publication are always rejected by Developer.",
+                        "type": "boolean"
+                      },
+                      "selector": {
+                        "oneOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "exact": {
+                                "minLength": 1,
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "exact"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "pattern": {
+                                "description": "Anchored Rust regular expression (^...$). Matching multiple selectors is rejected.",
+                                "minLength": 2,
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "pattern"
+                            ],
+                            "type": "object"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "selector",
+                      "creation_bases",
+                      "protected"
+                    ],
+                    "type": "object"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "version": {
+                  "const": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "version",
+                "branches"
+              ],
+              "type": "object"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "project",
+            "ruleset"
           ],
           "type": "object"
         }
@@ -1994,6 +2112,97 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "behind",
                 "active_operations",
                 "lease_held"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "git_ruleset"
+                },
+                "project": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "ruleset": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "branches": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "creation_bases": {
+                            "description": "Allowed local branch names for creation. Empty permits any explicitly supplied base. HEAD is resolved to its local symbolic branch; anonymous commits cannot satisfy a restricted base.",
+                            "items": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "type": "array",
+                            "uniqueItems": true
+                          },
+                          "protected": {
+                            "description": "Reject deletion of this branch. Non-fast-forward and cross-branch publication are always rejected by Developer.",
+                            "type": "boolean"
+                          },
+                          "selector": {
+                            "oneOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "exact": {
+                                    "minLength": 1,
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "exact"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "pattern": {
+                                    "description": "Anchored Rust regular expression (^...$). Matching multiple selectors is rejected.",
+                                    "minLength": 2,
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "pattern"
+                                ],
+                                "type": "object"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "selector",
+                          "creation_bases",
+                          "protected"
+                        ],
+                        "type": "object"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "version": {
+                      "const": 1,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "branches"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "kind",
+                "project",
+                "ruleset"
               ],
               "type": "object"
             }
@@ -4300,18 +4509,18 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Open one already-registered repository on an explicitly selected Runner and start exactly one Turn for this user interaction. The calling model MUST explicitly copy the current user message into user_prompt; ChatGPT does not supply it automatically. user_prompt is the sole product-level prompt ingress and is persisted immediately in the repository-scoped Conversation before any tool action. The response returns the current Handoff once, a bounded newest-first repository_artifacts page of registered Artifact descriptors with local-first access metadata, current Conversation context, newest 10 Turn headers with only the active Turn hydrated to its latest 20 compact log rows, and non-empty live execution awareness. Older registered Artifacts are paged directly with top-level query_history(scope=repository, view=artifacts); no discover_tools step or Prompt/Log hydration is required. Prefer local_path/local_url on the current Runner and use online_url only for remote access. Raw host conversation identifiers are never stored or exposed. Conversation identity persists independently of leases. Generic hosts must explicitly reuse conversation_id; ChatGPT uses host metadata, never a model-copied session identifier. On every open, repository-owned .developer/PROJECT_POLICY.md is read afresh and supplied as advisory repository policy alongside configured project instructions; it does not override system or developer instructions. An explicit branch uses a stable exclusive linked-worktree Workspace; different branches may work concurrently. Project policy and Shrimp remain shared; Turn/Handoff/history are Workspace-scoped. Missing branches require base_ref; no implicit Git integration or deployment occurs.",
+    "description": "Open one already-registered repository on an explicitly selected Runner and start exactly one Turn for this user interaction. The calling model MUST explicitly copy the current user message into user_prompt; ChatGPT does not supply it automatically. user_prompt is the sole product-level prompt ingress and is persisted immediately in the repository-scoped Conversation before any tool action. The response returns the current Handoff once, a bounded newest-first repository_artifacts page of registered Artifact descriptors with local-first access metadata, current Conversation context, newest 10 Turn headers with only the active Turn hydrated to its latest 20 compact log rows, and non-empty live execution awareness. Older registered Artifacts are paged directly with top-level query_history(scope=repository, view=artifacts); no discover_tools step or Prompt/Log hydration is required. Prefer local_path/local_url on the current Runner and use online_url only for remote access. Raw host conversation identifiers are never stored or exposed. Conversation identity persists independently of leases. Generic hosts must explicitly reuse conversation_id; ChatGPT uses host metadata, never a model-copied session identifier. On every open, repository-owned .developer/PROJECT_POLICY.md is read afresh and supplied as advisory repository policy alongside configured project instructions; it does not override system or developer instructions. An explicit branch uses a stable exclusive linked-worktree Workspace; different branches may work concurrently. Project policy and Shrimp remain shared; Turn/Handoff/history are Workspace-scoped. Missing branches require base_ref; no implicit Git integration or deployment occurs. Git is available for source work. Developer manages Git credentials. Repository Git rules are supplied automatically. Use publish_current_branch for the assigned branch and GitHub MCP for GitHub services/Actions; gh is not required.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "base_ref": {
-          "description": "Explicit local ref/commit used only to create a missing branch. Never inferred or fetched. Invalid without branch or for an existing local branch.",
+          "description": "Explicit base for a missing local branch, validated against repository Git rules. Required only for creation; rejected for an existing local branch. No implicit fetch or guessed base.",
           "maxLength": 1024,
           "minLength": 1,
           "type": "string"
         },
         "branch": {
-          "description": "Explicit local Git branch bound to one exclusive Workspace. Omit for legacy repository behavior.",
+          "description": "Optional exact local branch for an isolated, branch-bound Workspace. Repository Git rules apply. Never switch branches inside that Workspace. Omit to retain the existing repository-open behavior.",
           "maxLength": 255,
           "minLength": 1,
           "type": "string"
@@ -9946,6 +10155,160 @@ impl ManageProjectsInputRepositorySyncStatus {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageProjectsInputGetGitRulesetAction {
+    #[default]
+    #[serde(rename = "get_git_ruleset")]
+    GetGitRuleset,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageProjectsInputGetGitRuleset {
+    pub action: ManageProjectsInputGetGitRulesetAction,
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageProjectsInputGetGitRuleset {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.project.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "project"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageProjectsInputSetGitRulesetAction {
+    #[default]
+    #[serde(rename = "set_git_ruleset")]
+    SetGitRuleset,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageProjectsInputSetGitRulesetRulesetBranchesItemSelectorVariant1 {
+    pub exact: String,
+}
+
+impl ManageProjectsInputSetGitRulesetRulesetBranchesItemSelectorVariant1 {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.exact.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "exact"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageProjectsInputSetGitRulesetRulesetBranchesItemSelectorVariant2 {
+    pub pattern: String,
+}
+
+impl ManageProjectsInputSetGitRulesetRulesetBranchesItemSelectorVariant2 {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.pattern.chars().count() < 2 {
+            return Err(format!("{} must have at least 2 character(s)", "pattern"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ManageProjectsInputSetGitRulesetRulesetBranchesItemSelector {
+    Variant1(ManageProjectsInputSetGitRulesetRulesetBranchesItemSelectorVariant1),
+    Variant2(ManageProjectsInputSetGitRulesetRulesetBranchesItemSelectorVariant2),
+}
+
+impl ManageProjectsInputSetGitRulesetRulesetBranchesItemSelector {
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            ManageProjectsInputSetGitRulesetRulesetBranchesItemSelector::Variant1(inner) => {
+                inner.validate()
+            }
+            ManageProjectsInputSetGitRulesetRulesetBranchesItemSelector::Variant2(inner) => {
+                inner.validate()
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageProjectsInputSetGitRulesetRulesetBranchesItem {
+    pub creation_bases: Vec<String>,
+    pub protected: bool,
+    pub selector: ManageProjectsInputSetGitRulesetRulesetBranchesItemSelector,
+}
+
+impl ManageProjectsInputSetGitRulesetRulesetBranchesItem {
+    pub fn validate(&self) -> Result<(), String> {
+        for item0 in self.creation_bases.iter() {
+            if item0.chars().count() < 1 {
+                return Err(format!(
+                    "{} must have at least 1 character(s)",
+                    "creation_bases"
+                ));
+            }
+        }
+        self.selector.validate()?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageProjectsInputSetGitRulesetRuleset {
+    pub branches: Vec<ManageProjectsInputSetGitRulesetRulesetBranchesItem>,
+    pub version: i64,
+}
+
+impl ManageProjectsInputSetGitRulesetRuleset {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.branches.is_empty() {
+            return Err(format!("{} must have at least 1 item(s)", "branches"));
+        }
+        for item0 in self.branches.iter() {
+            item0.validate()?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageProjectsInputSetGitRuleset {
+    pub action: ManageProjectsInputSetGitRulesetAction,
+    pub project: String,
+    pub ruleset: ManageProjectsInputSetGitRulesetRuleset,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageProjectsInputSetGitRuleset {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.project.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "project"));
+        }
+        self.ruleset.validate()?;
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ManageProjectsInput {
@@ -9967,6 +10330,8 @@ pub enum ManageProjectsInput {
     Delete(ManageProjectsInputDelete),
     Plan(ManageProjectsInputPlan),
     RepositorySyncStatus(ManageProjectsInputRepositorySyncStatus),
+    GetGitRuleset(ManageProjectsInputGetGitRuleset),
+    SetGitRuleset(ManageProjectsInputSetGitRuleset),
 }
 
 impl ManageProjectsInput {
@@ -9990,6 +10355,8 @@ impl ManageProjectsInput {
             ManageProjectsInput::Delete(inner) => inner.validate(),
             ManageProjectsInput::Plan(inner) => inner.validate(),
             ManageProjectsInput::RepositorySyncStatus(inner) => inner.validate(),
+            ManageProjectsInput::GetGitRuleset(inner) => inner.validate(),
+            ManageProjectsInput::SetGitRuleset(inner) => inner.validate(),
         }
     }
 }
@@ -10243,6 +10610,123 @@ pub struct ManageProjectsOutputRepositorySyncStatus {
     pub upstream: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageProjectsOutputGitRulesetKind {
+    #[default]
+    #[serde(rename = "git_ruleset")]
+    GitRuleset,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageProjectsOutputGitRulesetRulesetBranchesItemSelectorVariant1 {
+    pub exact: String,
+}
+
+impl ManageProjectsOutputGitRulesetRulesetBranchesItemSelectorVariant1 {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.exact.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "exact"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageProjectsOutputGitRulesetRulesetBranchesItemSelectorVariant2 {
+    pub pattern: String,
+}
+
+impl ManageProjectsOutputGitRulesetRulesetBranchesItemSelectorVariant2 {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.pattern.chars().count() < 2 {
+            return Err(format!("{} must have at least 2 character(s)", "pattern"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ManageProjectsOutputGitRulesetRulesetBranchesItemSelector {
+    Variant1(ManageProjectsOutputGitRulesetRulesetBranchesItemSelectorVariant1),
+    Variant2(ManageProjectsOutputGitRulesetRulesetBranchesItemSelectorVariant2),
+}
+
+impl ManageProjectsOutputGitRulesetRulesetBranchesItemSelector {
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            ManageProjectsOutputGitRulesetRulesetBranchesItemSelector::Variant1(inner) => {
+                inner.validate()
+            }
+            ManageProjectsOutputGitRulesetRulesetBranchesItemSelector::Variant2(inner) => {
+                inner.validate()
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageProjectsOutputGitRulesetRulesetBranchesItem {
+    pub creation_bases: Vec<String>,
+    pub protected: bool,
+    pub selector: ManageProjectsOutputGitRulesetRulesetBranchesItemSelector,
+}
+
+impl ManageProjectsOutputGitRulesetRulesetBranchesItem {
+    pub fn validate(&self) -> Result<(), String> {
+        for item0 in self.creation_bases.iter() {
+            if item0.chars().count() < 1 {
+                return Err(format!(
+                    "{} must have at least 1 character(s)",
+                    "creation_bases"
+                ));
+            }
+        }
+        self.selector.validate()?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageProjectsOutputGitRulesetRuleset {
+    pub branches: Vec<ManageProjectsOutputGitRulesetRulesetBranchesItem>,
+    pub version: i64,
+}
+
+impl ManageProjectsOutputGitRulesetRuleset {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.branches.is_empty() {
+            return Err(format!("{} must have at least 1 item(s)", "branches"));
+        }
+        for item0 in self.branches.iter() {
+            item0.validate()?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageProjectsOutputGitRuleset {
+    pub kind: ManageProjectsOutputGitRulesetKind,
+    pub project: String,
+    pub ruleset: ManageProjectsOutputGitRulesetRuleset,
+}
+
+impl ManageProjectsOutputGitRuleset {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.project.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "project"));
+        }
+        self.ruleset.validate()?;
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ManageProjectsOutput {
@@ -10257,6 +10741,24 @@ pub enum ManageProjectsOutput {
     Mutation(ManageProjectsOutputMutation),
     PlanSnapshot(ManageProjectsOutputPlanSnapshot),
     RepositorySyncStatus(ManageProjectsOutputRepositorySyncStatus),
+    GitRuleset(ManageProjectsOutputGitRuleset),
+}
+
+impl ManageProjectsOutput {
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            ManageProjectsOutput::ProjectList(_) => Ok(()),
+            ManageProjectsOutput::RemoteRepositoryList(_) => Ok(()),
+            ManageProjectsOutput::RepositoryInspection(_) => Ok(()),
+            ManageProjectsOutput::RepositoryOperation(_) => Ok(()),
+            ManageProjectsOutput::ZipRepositoryArchiveCommittedHEADSourceSnapshot(_) => Ok(()),
+            ManageProjectsOutput::RecoveryReport(_) => Ok(()),
+            ManageProjectsOutput::Mutation(_) => Ok(()),
+            ManageProjectsOutput::PlanSnapshot(_) => Ok(()),
+            ManageProjectsOutput::RepositorySyncStatus(_) => Ok(()),
+            ManageProjectsOutput::GitRuleset(inner) => inner.validate(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

@@ -2332,7 +2332,7 @@ impl Runtime {
 
     fn provider_summary(provider: &str, tools: &str) -> String {
         match provider {
-            "github" => "GitHub MCP handles services and hosted delivery: Actions workflows, runs, jobs, logs, artifacts, releases, PR/issue collaboration and repository inspection. Git through Developer handles repository source and publication; gh is not required.".into(),
+            "github" => crate::contract::GITHUB_SERVICE_GUIDANCE.into(),
             "gitnexus" => "Structural code-graph provider for dependencies, impact, call flows, routes/APIs and coordinated graph operations. Use gitnexus_readiness before graph-sensitive work when index freshness matters.".into(),
             "shrimp" => "Canonical persistent task authority for plans, task dependencies, execution guidance, progress and verification. Do not create a parallel plan or task store.".into(),
             "lsp" => "Language-intelligence provider for diagnostics, symbols, definitions, references, hierarchy, code actions, formatting and semantic rename edits.".into(),
@@ -2577,7 +2577,7 @@ impl Runtime {
         };
         let mut github = json!({"name": "GitHub MCP", "state": state});
         if matches!(state, "enabled" | "starting" | "ready") {
-            github["guidance"] = json!("Discover exact GitHub tools with provider=github. Developer injects the owner Vault credential. Treat only credential_unavailable as a credential problem. Use GitHub MCP for services and hosted delivery, Git through Developer for source/publication, and the target updater for deployment. gh is not required.");
+            github["guidance"] = json!(crate::contract::GITHUB_SERVICE_GUIDANCE);
         }
         cards.push(github);
         cards

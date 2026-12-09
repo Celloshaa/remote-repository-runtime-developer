@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 9aa008b5a8f62cd76d3804880b7f9971015aab602060a4f41c9015e9ca801878
+// sha256: b3cc9fe719ca7eb49bcf776de32736c2ab72e7ba06c8a7a39827bdf5e0b6d9b1
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "9aa008b5a8f62cd76d3804880b7f9971015aab602060a4f41c9015e9ca801878";
+export const CONTRACT_SHA256 = "b3cc9fe719ca7eb49bcf776de32736c2ab72e7ba06c8a7a39827bdf5e0b6d9b1";
 export const RELEASE_VERSION = "2.5.18";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
@@ -148,7 +148,7 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "9aa008b5a8f62cd76d3804880b7f9971015aab602060a4f41c9015e9ca801878",
+        "contract_sha256": "b3cc9fe719ca7eb49bcf776de32736c2ab72e7ba06c8a7a39827bdf5e0b6d9b1",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.18"
       }
@@ -1699,6 +1699,46 @@ export interface ManageProjectsInputRepositorySyncStatus {
   "runner"?: string;
 }
 
+export type ManageProjectsInputGetGitRulesetAction = "get_git_ruleset";
+
+export interface ManageProjectsInputGetGitRuleset {
+  "action": ManageProjectsInputGetGitRulesetAction;
+  "project": string;
+  "runner"?: string;
+}
+
+export type ManageProjectsInputSetGitRulesetAction = "set_git_ruleset";
+
+export interface ManageProjectsInputSetGitRulesetRulesetBranchesItemSelectorVariant1 {
+  "exact": string;
+}
+
+export interface ManageProjectsInputSetGitRulesetRulesetBranchesItemSelectorVariant2 {
+  "pattern": string;
+}
+
+export type ManageProjectsInputSetGitRulesetRulesetBranchesItemSelector =
+  | ManageProjectsInputSetGitRulesetRulesetBranchesItemSelectorVariant1
+  | ManageProjectsInputSetGitRulesetRulesetBranchesItemSelectorVariant2;
+
+export interface ManageProjectsInputSetGitRulesetRulesetBranchesItem {
+  "creation_bases": Array<string>;
+  "protected": boolean;
+  "selector": ManageProjectsInputSetGitRulesetRulesetBranchesItemSelector;
+}
+
+export interface ManageProjectsInputSetGitRulesetRuleset {
+  "branches": Array<ManageProjectsInputSetGitRulesetRulesetBranchesItem>;
+  "version": number;
+}
+
+export interface ManageProjectsInputSetGitRuleset {
+  "action": ManageProjectsInputSetGitRulesetAction;
+  "project": string;
+  "ruleset": ManageProjectsInputSetGitRulesetRuleset;
+  "runner"?: string;
+}
+
 export type ManageProjectsInput =
   | ManageProjectsInputList
   | ManageProjectsInputDoctor
@@ -1717,7 +1757,9 @@ export type ManageProjectsInput =
   | ManageProjectsInputCreateZip
   | ManageProjectsInputDelete
   | ManageProjectsInputPlan
-  | ManageProjectsInputRepositorySyncStatus;
+  | ManageProjectsInputRepositorySyncStatus
+  | ManageProjectsInputGetGitRuleset
+  | ManageProjectsInputSetGitRuleset;
 
 export interface ManageProjectsOutputProjectListBrowser {
   "enabled": boolean;
@@ -1858,6 +1900,37 @@ export interface ManageProjectsOutputRepositorySyncStatus {
   "upstream": string | null;
 }
 
+export type ManageProjectsOutputGitRulesetKind = "git_ruleset";
+
+export interface ManageProjectsOutputGitRulesetRulesetBranchesItemSelectorVariant1 {
+  "exact": string;
+}
+
+export interface ManageProjectsOutputGitRulesetRulesetBranchesItemSelectorVariant2 {
+  "pattern": string;
+}
+
+export type ManageProjectsOutputGitRulesetRulesetBranchesItemSelector =
+  | ManageProjectsOutputGitRulesetRulesetBranchesItemSelectorVariant1
+  | ManageProjectsOutputGitRulesetRulesetBranchesItemSelectorVariant2;
+
+export interface ManageProjectsOutputGitRulesetRulesetBranchesItem {
+  "creation_bases": Array<string>;
+  "protected": boolean;
+  "selector": ManageProjectsOutputGitRulesetRulesetBranchesItemSelector;
+}
+
+export interface ManageProjectsOutputGitRulesetRuleset {
+  "branches": Array<ManageProjectsOutputGitRulesetRulesetBranchesItem>;
+  "version": number;
+}
+
+export interface ManageProjectsOutputGitRuleset {
+  "kind": ManageProjectsOutputGitRulesetKind;
+  "project": string;
+  "ruleset": ManageProjectsOutputGitRulesetRuleset;
+}
+
 export type ManageProjectsOutput =
   | ManageProjectsOutputProjectList
   | ManageProjectsOutputRemoteRepositoryList
@@ -1867,7 +1940,8 @@ export type ManageProjectsOutput =
   | ManageProjectsOutputRecoveryReport
   | ManageProjectsOutputMutation
   | ManageProjectsOutputPlanSnapshot
-  | ManageProjectsOutputRepositorySyncStatus;
+  | ManageProjectsOutputRepositorySyncStatus
+  | ManageProjectsOutputGitRuleset;
 
 export type ManageRunnersInputListAction = "list";
 
