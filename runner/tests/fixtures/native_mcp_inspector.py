@@ -104,8 +104,10 @@ def run():
                 until = time.monotonic() + 10
                 while True:
                     try:
-                        with urllib.request.urlopen(base + "/version", timeout=1) as response:
-                            assert response.status == 200
+                        # MCP initialize below proves application readiness. Do
+                        # not hash the debug executable through /version here.
+                        with socket.create_connection(("127.0.0.1", int(listen.rsplit(":", 1)[1])), timeout=1):
+                            pass
                         break
                     except OSError:
                         if time.monotonic() >= until or server.poll() is not None:
