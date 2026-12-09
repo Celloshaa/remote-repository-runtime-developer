@@ -89,7 +89,7 @@ test('repository observability exposes Console v4 and one current Handoff withou
   assert.match(consoleSource, /User prompt/);
   assert.match(consoleSource, /Execution log/);
   assert.match(consoleSource, /View in Preview/);
-  assert.match(consoleSource, /repository Turn history · newest first · details load on demand/);
+  assert.match(consoleSource, /active Turns · all branches/);
   assert.match(consoleSource, /Load 20 older · lazy/);
   assert.match(consoleSource, /Turn-scoped history/);
   assert.match(consoleSource, /state\.historyRepository/);
