@@ -7,7 +7,9 @@ export function RepositoryObservation(props: {store: AppStore}) {
   const identity = createMemo(() => {
     const state = props.store.state;
     const history = state.historyRepository;
-    const turn = history?.history.turns.find(item => item.turn_id === history.turn_id && item.status === 'active');
+    const turns = history?.history.turns ?? [];
+    const turn = turns.find(item => item.turn_id === state.historyTurn && item.status === 'active')
+      ?? turns.find(item => item.status === 'active');
     return state.selectedRunner && history && turn
       ? JSON.stringify([state.selectedRunner, history.project, turn.conversation_id, turn.turn_id]) : '';
   });

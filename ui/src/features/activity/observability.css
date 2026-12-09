@@ -295,3 +295,5 @@
   .console-oracle .turn-page .entry { margin:8px; padding:12px; }
   .console-oracle .turn-sections button { font-size:.8rem; }
 }
+
+.console-oracle .turn-branch { display:inline-flex; min-width:0; max-width:100%; overflow-wrap:anywhere; border:1px solid var(--rr-border); border-radius:999px; padding:3px 9px; font-size:.75rem; color:var(--rr-text); background:var(--rr-surface-raised); }

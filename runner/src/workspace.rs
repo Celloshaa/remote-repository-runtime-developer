@@ -231,6 +231,22 @@ pub(crate) fn repository_branch(config_dir: &Path, project: &str, root: &Path, b
     Ok(workspace)
 }
 
+/// Owner views enumerate existing validated Workspaces; model history remains lease-scoped.
+pub(crate) fn project_roots(config_dir: &Path, project: &str, root: &Path) -> Result<Vec<(PathBuf, Option<String>)>> {
+    let canonical = repository(config_dir, project, root)?;
+    let mut roots = vec![(canonical.root.clone(), git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok())];
+    if !root.join(".git").exists() { return Ok(roots); }
+    let state = crate::resource_resolver::Resolver::new(config_dir).workspaces_state()?.path;
+    for (path, branch) in worktrees(root)? {
+        let Some(branch) = branch else { continue; };
+        let id = branch_workspace_id(&canonical.id, &branch);
+        if path != state.join(&id).join("root") { continue; }
+        validate_branch_root(root, &path, &branch)?;
+        roots.push((path, Some(branch)));
+    }
+    Ok(roots)
+}
+
 pub(crate) fn has_managed_branches(config_dir: &Path, root: &Path) -> Result<bool> {
     if !root.join(".git").exists() { return Ok(false); }
     let state = crate::resource_resolver::Resolver::new(config_dir).workspaces_state()?.path;

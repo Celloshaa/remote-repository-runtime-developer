@@ -1459,30 +1459,6 @@ fn turn_header_page_value(
     }))
 }
 
-fn repository_turn_header_page_value(
-    history: &crate::repository_history::RepositoryHistory,
-    cursor: Option<&str>,
-    limit: usize,
-) -> Result<Value> {
-    let cursor = cursor
-        .map(crate::repository_history::decode_turn_cursor)
-        .transpose()?;
-    let (turns, next) = history.evidence_turn_page(None, None, None, cursor.as_ref(), limit)?;
-    let next_cursor = next
-        .as_ref()
-        .map(crate::repository_history::encode_turn_cursor)
-        .transpose()?;
-    let turns = turns
-        .iter()
-        .map(|turn| turn_header_value(history, turn))
-        .collect::<Result<Vec<_>>>()?;
-    Ok(json!({
-        "turns": turns,
-        "next_cursor": next_cursor,
-        "has_more": next.is_some(),
-    }))
-}
-
 #[derive(Clone, Debug, Default)]
 pub(crate) struct OwnerRepositoryHistoryQuery {
     pub view: Option<String>,
@@ -1513,6 +1489,56 @@ fn owner_history_limit(
     }
 }
 
+/// Resolve an owner-selected identity only inside this Project's existing Workspace histories.
+pub(crate) fn owner_history_repository(
+    runner: &Runner, project: &str, conversation: Option<&str>, turn: Option<&str>, item: Option<&str>,
+) -> Result<std::path::PathBuf> {
+    let resolved = crate::core::resolve_repository(&runner.config_dir, project)?;
+    if conversation.is_none() && turn.is_none() && item.is_none() { return Ok(resolved.canonical_repository); }
+    let mut matched = None;
+    for (root, _) in crate::workspace::project_roots(&runner.config_dir, project, &resolved.canonical_repository)? {
+        let history = repository_history_for_repository(runner, &root)?;
+        let found = if let Some(item) = item {
+            history.log_item_detail(item)?.is_some()
+        } else if let Some(turn) = turn {
+            !history.evidence_turn_page(conversation, Some(turn), Some("details"), None, 1)?.0.is_empty()
+        } else { history.conversation(conversation.unwrap())?.is_some() };
+        if found {
+            if matched.is_some() { anyhow::bail!("owner history identity is ambiguous across Workspaces; select an exact Turn"); }
+            matched = Some(root);
+        }
+    }
+    matched.context("Selected repository Turn or Conversation is unavailable")
+}
+
+fn owner_project_turn_page(runner: &Runner, project: &str, root: &std::path::Path, cursor: Option<&str>, limit: usize) -> Result<Value> {
+    let before = cursor.map(crate::repository_history::decode_turn_cursor).transpose()?;
+    let mut turns = Vec::new();
+    let mut active = Vec::new();
+    let mut has_more = false;
+    for (root, branch) in crate::workspace::project_roots(&runner.config_dir, project, root)? {
+        let history = repository_history_for_repository(runner, &root)?;
+        let (page, next) = history.evidence_turn_page(None, None, None, before.as_ref(), limit)?;
+        has_more |= next.is_some();
+        let header = |turn: &crate::repository_history::TurnRecord| -> Result<Value> {
+            let mut value = turn_header_value(&history, turn)?;
+            value["metadata"]["git_branch"] = turn.metadata.as_ref().and_then(|m| m.pointer("/git_before/branch")).filter(|v| v.is_string()).cloned().unwrap_or_else(|| json!(branch));
+            Ok(value)
+        };
+        for turn in page { turns.push((turn.started_at, turn.turn_id.clone(), header(&turn)?)); }
+        if before.is_none() && let Some(turn) = history.active_turn()? { active.push(header(&turn)?); }
+    }
+    turns.sort_by(|a, b| (&b.0, &b.1).cmp(&(&a.0, &a.1)));
+    has_more |= turns.len() > limit;
+    turns.truncate(limit);
+    let next = if has_more { turns.last().map(|(started_at, turn_id, _)| crate::repository_history::TurnPageCursor { started_at: *started_at, turn_id: turn_id.clone() }) } else { None };
+    let mut headers: Vec<Value> = turns.into_iter().map(|(_, _, header)| header).collect();
+    // Never hide ongoing work behind a page of more recent completed Turns.
+    for turn in active { if !headers.iter().any(|header| header["turn_id"] == turn["turn_id"]) { headers.push(turn); } }
+    if before.is_none() { headers.sort_by(|a, b| (b["status"] == "active").cmp(&(a["status"] == "active")).then_with(|| b["started_at"].as_u64().cmp(&a["started_at"].as_u64())).then_with(|| b["turn_id"].as_str().cmp(&a["turn_id"].as_str()))); }
+    Ok(json!({"turns":headers,"has_more":has_more,"next_cursor":next.as_ref().map(crate::repository_history::encode_turn_cursor).transpose()?}))
+}
+
 pub(crate) fn owner_repository_history(
     runner: &Runner,
     project: &str,
@@ -1520,7 +1546,8 @@ pub(crate) fn owner_repository_history(
 ) -> Result<Value> {
     let resolved = crate::core::resolve_repository(&runner.config_dir, project)
         .map_err(|_| anyhow::anyhow!("repository history project is unavailable"))?;
-    let history = repository_history_for_repository(runner, &resolved.canonical_repository)?;
+    let selected_root = owner_history_repository(runner, project, query.conversation_id.as_deref(), query.turn_id.as_deref(), None)?;
+    let history = repository_history_for_repository(runner, &selected_root)?;
     let scope = query.scope.as_deref().unwrap_or("conversation");
     if !matches!(scope, "conversation" | "repository") {
         anyhow::bail!("owner history scope must be conversation or repository");
@@ -1548,6 +1575,18 @@ pub(crate) fn owner_repository_history(
         page["kind"] = json!("repository_conversations");
         page["project"] = json!(project);
         return Ok(page);
+    }
+    if scope == "repository" && query.view.is_none() && query.turn_id.is_none() {
+        if query.log_cursor.is_some() || query.log_limit.is_some() || query.artifact_cursor.is_some() || query.artifact_limit.is_some() || query.tool.is_some() || query.kind.is_some() || query.status.is_some() {
+            anyhow::bail!("owner repository history log/artifact filters require turn_id");
+        }
+        let limit = owner_history_limit(query.limit, 10, 10, "owner history limit")?;
+        let page = owner_project_turn_page(runner, project, &resolved.canonical_repository, query.cursor.as_deref(), limit)?;
+        let selected = history.latest_conversation()?;
+        return Ok(json!({"kind":"repository_history","project":project,
+            "repository":resolved.canonical_repository.to_string_lossy(),
+            "conversation":selected.as_ref().map(|c| conversation_value(&history, &c.conversation_id)).transpose()?,
+            "turn_id":selected.and_then(|c| c.current_turn_id),"handoff":history.handoff()?,"history":page}));
     }
     let selected = match query.conversation_id.as_deref() {
         Some(conversation_id) => history.conversation(conversation_id)?,
@@ -1581,7 +1620,7 @@ pub(crate) fn owner_repository_history(
     let current_turn_id = selected.current_turn_id.clone();
     let conversation = conversation_value(&history, &conversation_id)?;
 
-    let history_value = if let Some(turn_id) = query.turn_id.as_deref() {
+    let mut history_value = if let Some(turn_id) = query.turn_id.as_deref() {
         if query.cursor.is_some() {
             anyhow::bail!("owner repository history cursor cannot be combined with turn_id");
         }
@@ -1627,13 +1666,14 @@ pub(crate) fn owner_repository_history(
             anyhow::bail!("owner repository history log/artifact filters require turn_id");
         }
         let limit = owner_history_limit(query.limit, 10, 10, "owner history limit")?;
-        if scope == "repository" {
-            repository_turn_header_page_value(&history, query.cursor.as_deref(), limit)?
-        } else {
-            turn_header_page_value(&history, &conversation_id, query.cursor.as_deref(), limit)?
-        }
+        turn_header_page_value(&history, &conversation_id, query.cursor.as_deref(), limit)?
     };
 
+    let branch = crate::workspace::project_roots(&runner.config_dir, project, &resolved.canonical_repository)?
+        .into_iter().find(|(root, _)| root == &selected_root).and_then(|(_, branch)| branch);
+    if let Some(turns) = history_value["turns"].as_array_mut() {
+        for turn in turns { if turn["metadata"].is_null() { turn["metadata"] = json!({}); } turn["metadata"]["git_branch"] = json!(branch); }
+    }
     Ok(json!({
         "kind": "repository_history",
         "project": project,
@@ -1650,9 +1690,8 @@ pub(crate) fn owner_repository_log_item(
     project: &str,
     item_id: &str,
 ) -> Result<Value> {
-    let resolved = crate::core::resolve_repository(&runner.config_dir, project)
-        .map_err(|_| anyhow::anyhow!("repository history project is unavailable"))?;
-    let history = repository_history_for_repository(runner, &resolved.canonical_repository)?;
+    let root = owner_history_repository(runner, project, None, None, Some(item_id))?;
+    let history = repository_history_for_repository(runner, &root)?;
     let detail = history
         .log_item_detail(item_id)?
         .context("repository log item is unavailable")?;
@@ -4893,6 +4932,62 @@ for line in sys.stdin:
         match outcome {
             Outcome::Tool(value) | Outcome::Cancelled(value) => Value::Object(value),
         }
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn owner_project_branch_turns_list_and_route_exact_workspace() {
+        let (root, repository, runner) = runner_fixture();
+        let mut opened = Vec::new();
+        for branch in ["feature/alpha", "feature/beta", "feature/gamma", "feature/delta"] {
+            let result = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
+                json!({"repository":"Fixture","branch":branch,"base_ref":"main","interaction_id":Uuid::new_v4().to_string()}), branch).await;
+            assert_ne!(result["isError"], true, "{result}");
+            opened.push((branch, structured_content(&result).clone()));
+        }
+        let query = OwnerRepositoryHistoryQuery { scope: Some("repository".into()), ..Default::default() };
+        let page = owner_repository_history(&runner, "Fixture", &query).unwrap();
+        assert_eq!(page["history"]["turns"].as_array().unwrap().len(), 4, "canonical Workspace has no Conversation yet");
+        for (branch, state) in &opened {
+            let lease = runner.leases.get(state["lease"].as_str().unwrap()).unwrap();
+            let conversation = state["conversation"]["conversation_id"].as_str().unwrap();
+            let turn = state["turn_id"].as_str().unwrap();
+            assert_eq!(owner_history_repository(&runner, "Fixture", Some(conversation), Some(turn), None).unwrap(), lease.canonical_repository);
+            let history = repository_history(&runner, &lease).unwrap();
+            let item = format!("fixture:{turn}");
+            history.append_log_item_auto(crate::repository_history::AutoLogItemWrite {
+                item_id:&item, turn_id:turn, occurred_at:crate::activity::now(), kind:"tool", tool:Some("fixture"),
+                summary:branch, status:Some("success"), request_preview:None, result_preview:None, detail:Some(&json!({"branch":branch})),
+            }).unwrap();
+            history.append_guidance(conversation, turn, branch, false, crate::activity::now()).unwrap();
+            let detail = owner_repository_history(&runner, "Fixture", &OwnerRepositoryHistoryQuery {
+                conversation_id:Some(conversation.into()),turn_id:Some(turn.into()),view:Some("details".into()),..Default::default()
+            }).unwrap();
+            assert_eq!(detail["history"]["turns"][0]["metadata"]["git_branch"], *branch);
+            assert_eq!(owner_repository_log_item(&runner, "Fixture", &item).unwrap()["summary"], *branch);
+            let selected = owner_history_repository(&runner, "Fixture", Some(conversation), Some(turn), None).unwrap();
+            assert_eq!(crate::repository_history::RepositoryHistory::open(&root, &selected).unwrap().guidance(turn).unwrap().len(), 1);
+            assert_eq!(history.active_turn().unwrap().unwrap().turn_id, turn);
+        }
+        let canonical = repository_history_for_repository(&runner, &repository).unwrap();
+        canonical.ensure_conversation("recent-completed", 1, "fixture").unwrap();
+        for index in 0..12 {
+            let (turn, _) = canonical.ensure_turn("recent-completed", Some(&format!("recent-{index}")), Some(b"completed"), 10_000_000_000_000 + index, None).unwrap();
+            canonical.finalize_turn("recent-completed", &turn.turn_id, 10_000_000_000_100 + index, "completed").unwrap();
+        }
+        let page = owner_repository_history(&runner, "Fixture", &query).unwrap();
+        let rows = page["history"]["turns"].as_array().unwrap();
+        assert_eq!(rows.iter().filter(|row| row["status"] == "active").count(), 4, "all ongoing work stays visible ahead of newer terminal history");
+        assert!(rows[..4].iter().all(|row| row["status"] == "active" && row["metadata"]["git_branch"].is_string()));
+        assert_eq!(page["history"]["has_more"], true);
+        let older = owner_repository_history(&runner, "Fixture", &OwnerRepositoryHistoryQuery {
+            cursor:page["history"]["next_cursor"].as_str().map(str::to_owned), ..query
+        }).unwrap();
+        assert!(older["history"]["turns"].as_array().unwrap().iter().any(|row| row["metadata"]["git_branch"] == "main"));
+        assert!(owner_history_repository(&runner, "Fixture", Some("missing"), Some("missing"), None).is_err());
+        for lease in runner.leases.live_leases() { lease.runtime.close().await; }
+        drop(runner);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

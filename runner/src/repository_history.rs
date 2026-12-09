@@ -1554,7 +1554,8 @@ impl RepositoryHistory {
                         CAST(json_object('final_state',json_extract(CAST(metadata_json AS TEXT),'$.final_state')) AS BLOB)
                         WHEN ?6 IS NULL THEN
                         CAST(json_object('continuation',json_object('state',
-                            json_extract(CAST(metadata_json AS TEXT),'$.continuation.state'))) AS BLOB)
+                            json_extract(CAST(metadata_json AS TEXT),'$.continuation.state')),
+                            'git_before',json_object('branch',json_extract(CAST(metadata_json AS TEXT),'$.git_before.branch'))) AS BLOB)
                         ELSE NULL END
              FROM turns
              WHERE deleted_at IS NULL
@@ -1589,6 +1590,16 @@ impl RepositoryHistory {
             None
         };
         Ok((turns, next))
+    }
+
+    pub(crate) fn active_turn(&self) -> Result<Option<TurnRecord>> {
+        self.connection()?.query_row(
+            "SELECT turn_id, conversation_id, ordinal, started_at, completed_at, status,
+                    CAST(substr(CAST(prompt_bytes AS TEXT),1,240) AS BLOB), prompt_sha256, title,
+                    CAST(json_object('git_before',json_object('branch',json_extract(CAST(metadata_json AS TEXT),'$.git_before.branch'))) AS BLOB)
+             FROM turns WHERE status='active' AND deleted_at IS NULL
+             ORDER BY started_at DESC, turn_id DESC LIMIT 1", [], turn_record,
+        ).optional().map_err(Into::into)
     }
 
     pub(crate) fn latest_log_item_id(&self, turn_id: &str) -> Result<Option<String>> {

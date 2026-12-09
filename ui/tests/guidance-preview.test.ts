@@ -128,3 +128,16 @@ test('selected Turn separates conversation, semantic progress, logs and details 
   assert.match(handoff,/value\(\).continuity/);
   assert.match(handoff,/value\(\).onboarding/);
 });
+
+
+test('Console shows concurrent branch Turns and observes the selected active Turn',()=>{
+  const console=source('ui/src/features/activity/ConsolePanel.tsx');
+  assert.match(console,/active Turns · all branches/);
+  assert.match(console,/metaString\(turn\.metadata, 'git_branch'\)/);
+  assert.match(console,/metaString\(turn\(\)\.metadata, 'git_branch'\)/);
+  assert.match(console,/const active = \(\) => turn\(\)\.status === 'active'/);
+  assert.doesNotMatch(console,/turnId === opened\(\)\.turn_id/);
+  const observation=source('ui/src/features/activity/RepositoryObservation.tsx');
+  assert.match(observation,/item.turn_id === state.historyTurn/);
+  assert.match(observation,/\?\? turns.find\(item => item.status === 'active'\)/);
+});

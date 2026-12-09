@@ -2264,8 +2264,8 @@ fn owner_history_route(
         if values.get("action").map(String::as_str) == Some("guidance") {
             let conversation = values.get("conversation_id").context("Guidance requires conversation_id")?;
             let turn_id = values.get("turn_id").context("Guidance requires turn_id")?;
-            let resolved = core::resolve_repository(&runner.config_dir, project).map_err(|_| anyhow::anyhow!("Repository unavailable"))?;
-            let history = crate::repository_history::RepositoryHistory::open(&runner.config_dir, &resolved.canonical_repository)?;
+            let root = crate::native::owner_history_repository(runner, project, Some(conversation), Some(turn_id), None)?;
+            let history = crate::repository_history::RepositoryHistory::open(&runner.config_dir, &root)?;
             let turn = history.turn(conversation, turn_id)?.context("Turn unavailable")?;
             if turn.status == "deleted" { anyhow::bail!("Source Turn deleted"); }
             return Ok(json!({"thread":history.guidance(turn_id)?,"active":turn.status=="active"}));
@@ -2356,10 +2356,9 @@ fn owner_history_delete_route(runner: &Runner, request: &Request<Incoming>) -> R
             .context("owner history delete action is required")?;
         let resolved = core::resolve_repository(&runner.config_dir, project)
             .map_err(|_| anyhow::anyhow!("repository history project is unavailable"))?;
-        let history = crate::repository_history::RepositoryHistory::open(
-            &runner.config_dir,
-            &resolved.canonical_repository,
-        )?;
+        let root = crate::native::owner_history_repository(runner, project,
+            values.get("conversation_id").map(String::as_str), values.get("turn_id").map(String::as_str), None)?;
+        let history = crate::repository_history::RepositoryHistory::open(&runner.config_dir, &root)?;
         if action == "clear_guidance" {
             let conversation = values.get("conversation_id").context("Guidance requires conversation_id")?;
             let turn = values.get("turn_id").context("Guidance requires turn_id")?;
@@ -2385,19 +2384,15 @@ fn owner_history_delete_route(runner: &Runner, request: &Request<Incoming>) -> R
             }));
         }
         let conversation = match values.get("conversation_id") {
-            Some(conversation_id) => history
-                .conversation(conversation_id)?
-                .context("owner history Conversation is unavailable")?,
-            None => history
-                .latest_conversation()?
-                .context("owner history Conversation is unavailable")?,
+            Some(conversation_id) => Some(history.conversation(conversation_id)?.context("owner history Conversation is unavailable")?),
+            None => history.latest_conversation()?,
         };
         let mut live_sessions = Vec::<(String, String)>::new();
         for lease in runner
             .leases
             .live_leases()
             .into_iter()
-            .filter(|lease| lease.canonical_repository == resolved.canonical_repository)
+            .filter(|lease| lease.project_repository() == resolved.canonical_repository)
         {
             let sessions = lease
                 .sessions
@@ -2428,7 +2423,7 @@ fn owner_history_delete_route(runner: &Runner, request: &Request<Incoming>) -> R
                 {
                     anyhow::bail!("owner history live Turn cannot be deleted");
                 }
-                history.delete_turn(&conversation.conversation_id, turn_id, deleted_at)?
+                history.delete_turn(&conversation.as_ref().context("owner history Conversation is unavailable")?.conversation_id, turn_id, deleted_at)?
             }
             "delete_all" => {
                 if values.get("confirm").map(String::as_str) != Some("DELETE") {
@@ -2440,9 +2435,12 @@ fn owner_history_delete_route(runner: &Runner, request: &Request<Incoming>) -> R
                         (conversation_id.clone(), Some(turn_id.clone()))
                     })
                     .collect::<Vec<_>>();
-                history
-                    .purge_repository_except_live(&protected, deleted_at)?
-                    .0
+                let mut deleted = 0;
+                for (root, _) in crate::workspace::project_roots(&runner.config_dir, project, &resolved.canonical_repository)? {
+                    let history = crate::repository_history::RepositoryHistory::open(&runner.config_dir, &root)?;
+                    deleted += history.purge_repository_except_live(&protected, deleted_at)?.0;
+                }
+                deleted
             }
             _ => anyhow::bail!("owner history delete action is unsupported"),
         };
@@ -2455,7 +2453,7 @@ fn owner_history_delete_route(runner: &Runner, request: &Request<Incoming>) -> R
             "kind":"repository_history_mutation",
             "action": action,
             "project": project,
-            "conversation_id": conversation.conversation_id,
+            "conversation_id": conversation.as_ref().map(|c| &c.conversation_id),
             "deleted": deleted,
             "protected_conversation_id": protected_conversation_id,
             "protected_turn_id": protected_turn_id,
@@ -2510,12 +2508,9 @@ async fn owner_history_close_turn_route(
             .filter(|value| !value.trim().is_empty())
             .context("owner history turn_id is required")?;
 
-        let resolved = core::resolve_repository(&runner.config_dir, project)
-            .map_err(|_| anyhow::anyhow!("repository history project is unavailable"))?;
-        let history = crate::repository_history::RepositoryHistory::open(
-            &runner.config_dir,
-            &resolved.canonical_repository,
-        )?;
+        let root = crate::native::owner_history_repository(runner, project,
+            values.get("conversation_id").map(String::as_str), values.get("turn_id").map(String::as_str), None)?;
+        let history = crate::repository_history::RepositoryHistory::open(&runner.config_dir, &root)?;
         let turn = history
             .turn(conversation_id, turn_id)?
             .context("owner history Turn is unavailable")?;
@@ -3687,7 +3682,7 @@ fn owner_live_turn_state(
         .leases
         .live_leases()
         .into_iter()
-        .filter(|lease| lease.canonical_repository == repository)
+        .filter(|lease| lease.project_repository() == repository)
     {
         let session = lease
             .sessions

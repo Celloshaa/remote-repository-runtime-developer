@@ -401,7 +401,7 @@ export function ConsolePanel(props: Props) {
             <div class="bar">
               <div>
                 <h2 id="console-heading">Console</h2>
-                <span class="sub">{opened().project} repository Turn history · newest first · details load on demand</span>
+                <span class="sub">{opened().project} · {turns().filter(turn => turn.status === 'active').length} active Turns · all branches</span>
               </div>
               <div class="console-actions">
                 {pager()}
@@ -434,7 +434,7 @@ export function ConsolePanel(props: Props) {
               <div class="turn-index" aria-label="Turn list">
                 <Show when={pageTurns().length} fallback={<p class="turn-empty">No Turns recorded yet. Work in this repository will appear here.</p>}>
                   <For each={pageTurns()}>{turn => <button type="button" class="turn-row" onClick={() => openTurn(turn.turn_id)} aria-label={`Open Turn: ${turn.title ?? promptPreview(turn)}`}>
-                    <span class="turn-row__meta"><span class="turn-status" data-status={turn.status}>{turn.status.replaceAll('_', ' ')}</span><time class="turn-date">{exactDateTime(turn.started_at)}</time></span>
+                    <span class="turn-row__meta"><span class="turn-status" data-status={turn.status}>{turn.status.replaceAll('_', ' ')}</span><Show when={metaString(turn.metadata, 'git_branch')}>{branch => <span class="turn-branch" title={`Branch: ${branch()}`}>⑂ {branch()}</span>}</Show><time class="turn-date">{exactDateTime(turn.started_at)}</time></span>
                     <strong class="turn-row__title">{turn.title ?? promptPreview(turn)}</strong>
                     <Show when={turn.title && turn.title !== promptPreview(turn)}><span class="excerpt">{promptPreview(turn)}</span></Show>
                     <span class="turn-row__footer"><span>{turnLogCount(turn)} evidence items · {turnArtifactCount(turn)} outputs</span><span aria-hidden="true">Open Turn →</span></span>
@@ -453,7 +453,7 @@ export function ConsolePanel(props: Props) {
                     previous => turns().find(item => item.turn_id === turnId) ?? previous,
                     turns().find(item => item.turn_id === turnId)!,
                   );
-                  const active = () => turnId === opened().turn_id && turn().status === 'active';
+                  const active = () => turn().status === 'active';
                   const open = () => selectedTurnId() === turnId;
                   const logs = () => [...(turn().log_items ?? [])].sort((left, right) => right.ordinal - left.ordinal);
                   const position = () => turn().ordinal + 1;
@@ -481,7 +481,7 @@ export function ConsolePanel(props: Props) {
                       <header class="turn-page-heading">
                         <div class="turn-page-heading__meta">
                           <span class="turn-status" data-status={turn().status}>{turn().status.replaceAll('_', ' ')}</span>
-                          <time class="turn-date">{exactDateTime(turn().started_at)}</time>
+                          <Show when={metaString(turn().metadata, 'git_branch')}>{branch => <span class="turn-branch" title={`Branch: ${branch()}`}>⑂ {branch()}</span>}</Show><time class="turn-date">{exactDateTime(turn().started_at)}</time>
                           <Show when={active()}><span class="turn-live" data-connection={liveConnection()}><span class="live-spinner" aria-hidden="true" />{liveLabel()} · {elapsed()}</span></Show>
                         </div>
                         <h2 id="console-heading">{turn().title ?? promptPreview(turn())}</h2>
