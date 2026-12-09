@@ -109,7 +109,12 @@ def run():
                         break
                     except OSError:
                         if time.monotonic() >= until or server.poll() is not None:
-                            raise RuntimeError("Hosted Inspector Runner did not start")
+                            log.flush()
+                            log.seek(0)
+                            diagnostic = log.read().replace(token, "[REDACTED]")[-2000:]
+                            raise RuntimeError(
+                                f"Hosted Inspector Runner did not start (exit={server.poll()}): {diagnostic}"
+                            )
                         time.sleep(0.1)
                 initialized = inspect("initialize")
                 assert initialized["protocolVersion"] and initialized["serverInfo"]
