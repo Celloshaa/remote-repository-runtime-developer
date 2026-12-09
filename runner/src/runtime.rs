@@ -4998,6 +4998,8 @@ Start-Sleep -Seconds 600
             "manage_execution",
         ];
         #[cfg(target_os = "linux")]
+        expected.push("publish_current_branch");
+        #[cfg(target_os = "linux")]
         expected.push("get_preview");
         expected.extend([
             "runner_memory",
