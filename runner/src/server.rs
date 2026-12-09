@@ -2356,8 +2356,10 @@ fn owner_history_delete_route(runner: &Runner, request: &Request<Incoming>) -> R
             .context("owner history delete action is required")?;
         let resolved = core::resolve_repository(&runner.config_dir, project)
             .map_err(|_| anyhow::anyhow!("repository history project is unavailable"))?;
-        let root = crate::native::owner_history_repository(runner, project,
-            values.get("conversation_id").map(String::as_str), values.get("turn_id").map(String::as_str), None)?;
+        let root = if action == "reset_handoff" { resolved.canonical_repository.clone() } else {
+            crate::native::owner_history_repository(runner, project,
+                values.get("conversation_id").map(String::as_str), values.get("turn_id").map(String::as_str), None)?
+        };
         let history = crate::repository_history::RepositoryHistory::open(&runner.config_dir, &root)?;
         if action == "clear_guidance" {
             let conversation = values.get("conversation_id").context("Guidance requires conversation_id")?;
