@@ -1271,6 +1271,11 @@ pub fn sync(root: &Path, pins: &Pins, write: bool) -> Result<String> {
     let contract_path = root.join("CONTRACT.json");
     let bytes = fs::read(&contract_path)?;
     let contract: Value = serde_json::from_slice(&bytes).context("CONTRACT.json is invalid")?;
+    for pointer in ["/version", "/constants/serverVersion", "/versionEndpoint/schema/properties/release_version/const"] {
+        if path(&contract, pointer)?.as_str() != Some(pins.version.as_str()) {
+            bail!("CONTRACT.json {pointer} must match release.toml release.version {}", pins.version);
+        }
+    }
     let digest = contract_digest(&bytes)?;
     let model = make_model(&contract)?;
     let edition = workspace_edition(root)?;
