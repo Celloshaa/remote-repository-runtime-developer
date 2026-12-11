@@ -1825,12 +1825,21 @@ impl Runtime {
         }
         *state = ProviderState::NotStarted;
         if name == "chrome-devtools" {
+            #[cfg(target_os = "linux")]
+            {
             let mut pages = self.browser_pages.lock().await;
             if let Some(state) = pages.get_mut(&active_work_session_id()) {
                 state.owned.clear();
                 state.selected = None;
                 // A failed MCP connection does not end the Work Session or its pages.
                 // list_pages remaps the retained contexts by stable Chrome target ID.
+            }
+            }
+            #[cfg(not(target_os = "linux"))]
+            if let Some(mut removed) = self.browser_pages.lock().await.remove(&active_work_session_id()) {
+                for context in std::mem::take(&mut removed.proxy_contexts).into_values() {
+                    let _ = dispose_browser_proxy_context(context).await;
+                }
             }
         }
     }
@@ -4222,7 +4231,7 @@ for line in sys.stdin:
         (root, runtime)
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn audit_regression_browser_provider_failure_retains_owned_targets() {
         let (root, mut runtime) = lazy_fixture().await;

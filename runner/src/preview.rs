@@ -250,7 +250,9 @@ fn listener_roots(config: &Path, repository: Option<&Path>) -> Result<BTreeSet<P
     } else {
         let mut roots = BTreeSet::new();
         for (project, entry) in &runtime.projects {
-            for (root, _) in crate::workspace::project_roots(config, project, Path::new(&entry.repository))? {
+            let repository = Path::new(&entry.repository);
+            if !repository.is_dir() { continue; }
+            for (root, _) in crate::workspace::project_roots(config, project, repository)? {
                 roots.insert(root);
             }
         }
