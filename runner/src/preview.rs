@@ -243,24 +243,27 @@ fn parse_listener(line: &str, ipv6: bool) -> Option<(IpAddr, u16, String)> {
     Some((host, port, fields.get(9)?.to_string()))
 }
 
-fn listeners(config: &Path, repository: Option<&Path>) -> Result<Vec<Listener>> {
+fn listener_roots(config: &Path, repository: Option<&Path>) -> Result<BTreeSet<PathBuf>> {
     let runtime = crate::core::runtime_config::RuntimeConfig::load(config)?;
     let roots = if let Some(repository) = repository {
         BTreeSet::from([repository.to_path_buf()])
     } else {
-        runtime
-            .projects
-            .values()
-            .map(|p| PathBuf::from(&p.repository))
-            .chain(
-                runtime
-                    .ephemeral_workspaces
-                    .values()
-                    .filter(|w| !w.archived)
-                    .map(|w| PathBuf::from(&w.root)),
-            )
-            .collect()
+        let mut roots = BTreeSet::new();
+        for (project, entry) in &runtime.projects {
+            for (root, _) in crate::workspace::project_roots(config, project, Path::new(&entry.repository))? {
+                roots.insert(root);
+            }
+        }
+        roots.extend(runtime.ephemeral_workspaces.values()
+            .filter(|workspace| !workspace.archived)
+            .map(|workspace| PathBuf::from(&workspace.root)));
+        roots
     };
+    Ok(roots)
+}
+
+fn listeners(config: &Path, repository: Option<&Path>) -> Result<Vec<Listener>> {
+    let roots = listener_roots(config, repository)?;
     let install = crate::observability::install(config)?;
     let own_port = install.listen.parse::<std::net::SocketAddr>()?.port();
     let mut output = Vec::new();
@@ -1173,6 +1176,33 @@ async fn browser_proxy(config: &Path, mut request: Request<Incoming>, id: &str, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audit_regression_preview_includes_only_validated_project_workspaces() {
+        let root = std::env::temp_dir().join(format!("developer-preview-branches-{}", uuid::Uuid::new_v4()));
+        let repository = root.join("repository");
+        std::fs::create_dir_all(&repository).unwrap();
+        let repository = std::fs::canonicalize(repository).unwrap();
+        let git = |args: &[&str]| {
+            assert!(std::process::Command::new("git").current_dir(&repository)
+                .env("GIT_AUTHOR_NAME", "Fixture").env("GIT_AUTHOR_EMAIL", "fixture@example.test")
+                .env("GIT_COMMITTER_NAME", "Fixture").env("GIT_COMMITTER_EMAIL", "fixture@example.test")
+                .args(args).output().unwrap().status.success());
+        };
+        git(&["init", "--quiet", "--initial-branch=fixture-base"]);
+        git(&["commit", "--quiet", "--allow-empty", "-m", "Fixture"]);
+        std::fs::write(root.join("runtime.json"), serde_json::to_vec(&json!({
+            "projects":{"Fixture":{"repository":repository}}
+        })).unwrap()).unwrap();
+        let branch = crate::workspace::repository_branch(&root, "Fixture", &repository,
+            Some("feature-fixture"), Some("fixture-base")).unwrap();
+        let external = root.join("external");
+        git(&["worktree", "add", "-b", "external-fixture", external.to_str().unwrap(), "fixture-base"]);
+        let roots = listener_roots(&root, None).unwrap();
+        assert_eq!(roots, BTreeSet::from([repository, branch.root.clone()]));
+        assert_eq!(listener_roots(&root, Some(&branch.root)).unwrap(), BTreeSet::from([branch.root]));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn static_view_restarts_after_completed_generation() {

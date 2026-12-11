@@ -32,7 +32,7 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
     const key = identity();
     return key ? JSON.parse(key) as [string, string, string, string] : null;
   };
-  const needsOwnerInput = createMemo(() => thread().filter(message => message.direction === 'model_to_owner' && message.answer_text === null).length);
+  const needsOwnerInput = createMemo(() => props.active ? thread().filter(message => message.direction === 'model_to_owner' && message.answer_text === null).length : 0);
   // Refreshes replace message snapshots; render by stable guidance_id so a focused reply textarea is not remounted.
   const guidanceMessageIds = () => thread().map(message => message.guidance_id);
   const messageTime = (at: number | null | undefined) => at == null ? null : <time class="guidance-time" dateTime={new Date(at).toISOString()} title={new Date(at).toISOString()}>{relativeAge(at, props.now)}</time>;
@@ -108,7 +108,7 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
           when={message().direction === 'owner_to_model'}
           fallback={<>
             <div class="guidance-message guidance-model guidance-request"><strong>Model</strong><p dir="auto">{message().owner_text}</p>{messageTime(message().created_at)}</div>
-            <Show when={message().answer_text !== null} fallback={<Show when={props.active} fallback={<small class="guidance-pending">Waiting for you</small>}>
+            <Show when={message().answer_text !== null} fallback={<Show when={props.active} fallback={<small class="guidance-pending">Turn ended without an owner reply</small>}>
               <form class="guidance-reply" onSubmit={event => {event.preventDefault(); void reply(message());}}>
                 <textarea
                   aria-label="Reply to model request"
@@ -129,7 +129,7 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
           </>}
         >
           <div class="guidance-message guidance-owner"><strong>You</strong><p dir="auto">{message().owner_text}</p>{messageTime(message().created_at)}<Show when={message().close_after_response}><small>Ask the model to close this Turn after responding</small></Show></div>
-          <Show when={message().answer_text !== null} fallback={<small class="guidance-pending">Waiting for model</small>}>
+          <Show when={message().answer_text !== null} fallback={<small class="guidance-pending">{props.active ? 'Waiting for model' : message().delivered_event_id ? 'Turn ended without a model reply' : 'Not delivered before this Turn ended'}</small>}>
             <div class="guidance-message guidance-model"><strong>Model</strong><p dir="auto">{message().answer_text}</p>{messageTime(message().answered_at)}</div>
           </Show>
         </Show>;

@@ -25,6 +25,9 @@ test('Live Guidance uses the same Turn data and one existing live observation as
   assert.match(guidance,/createMemo<GuidanceMessage>/);
   assert.match(guidance,/message\(\)\.direction === 'owner_to_model'/);
   assert.match(guidance,/reply_to:message\.guidance_id/);
+  assert.match(guidance,/props.active \? 'Waiting for model'/);
+  assert.match(guidance,/Not delivered before this Turn ended/);
+  assert.match(guidance,/Turn ended without an owner reply/);
   assert.match(guidance,/aria-label="Reply to model request"/);
   assert.equal((guidance.match(/<p dir="auto">/g)||[]).length,4);
   assert.equal((guidance.match(/<textarea[^>]*dir="auto"/g)||[]).length,2);

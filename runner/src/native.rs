@@ -3110,7 +3110,9 @@ fn history_log_detail(input: &InvokeInput, result: &Result<Outcome>) -> Value {
         Ok(Outcome::Tool(value)) | Ok(Outcome::Cancelled(value)) => {
             crate::activity::transport::redact_value(Value::Object(value.clone()))
         }
-        Err(_) => json!({"error": "internal execution error"}),
+        Err(error) => crate::activity::transport::redact_value(
+            Value::Object(crate::mcp::internal_tool_error(error)),
+        ),
     };
     json!({
         "tool": input.tool,
@@ -4842,6 +4844,22 @@ for line in sys.stdin:
                 std::fs::remove_dir_all(root).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn audit_regression_history_retains_causal_error_and_redacts_credentials() {
+        let mut input: InvokeInput = serde_json::from_value(json!({
+            "lease":"fixture", "turn_id":"fixture", "tool":"discover_tools",
+            "arguments":{"provider":"fixture", "token":"secret-sentinel"},
+            "handoff_delta":{}, "next_action":"Correct the provider failure"
+        })).unwrap();
+        let error = anyhow::anyhow!("MCP initialize transport closed").context("provider fixture failed");
+        let detail = history_log_detail(&input, &Err(error));
+        assert_eq!(detail["result"]["isError"], true);
+        assert!(detail.to_string().contains("MCP initialize transport closed"));
+        assert!(!detail.to_string().contains("secret-sentinel"));
+        input.tool = "manage_credentials".into();
+        assert!(!history_log_detail(&input, &Err(anyhow::anyhow!("secret-sentinel"))).to_string().contains("secret-sentinel"));
     }
 
     #[test]

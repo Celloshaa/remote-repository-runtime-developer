@@ -1820,19 +1820,17 @@ impl Runtime {
         };
         let state = provider.state_for(name).await;
         let mut state = state.lock().await;
-        if matches!(&*state, ProviderState::Ready(ready) if Arc::ptr_eq(ready, current)) {
-            *state = ProviderState::NotStarted;
+        if !matches!(&*state, ProviderState::Ready(ready) if Arc::ptr_eq(ready, current)) {
+            return;
         }
+        *state = ProviderState::NotStarted;
         if name == "chrome-devtools" {
-            let removed = self
-                .browser_pages
-                .lock()
-                .await
-                .remove(&active_work_session_id());
-            if let Some(mut removed) = removed {
-                for context in std::mem::take(&mut removed.proxy_contexts).into_values() {
-                    let _ = dispose_browser_proxy_context(context).await;
-                }
+            let mut pages = self.browser_pages.lock().await;
+            if let Some(state) = pages.get_mut(&active_work_session_id()) {
+                state.owned.clear();
+                state.selected = None;
+                // A failed MCP connection does not end the Work Session or its pages.
+                // list_pages remaps the retained contexts by stable Chrome target ID.
             }
         }
     }
@@ -1874,7 +1872,7 @@ impl Runtime {
                         );
                         self.invalidate_provider_if_current(server_name, provider).await;
                         provider.child.close().await;
-                        return Ok(CallToolResult::structured(json!({
+                        return Ok(CallToolResult::structured_error(json!({
                             "state": "timed_out",
                             "classification": "child_mcp_call_timeout",
                             "provider": server_name,
@@ -3465,6 +3463,7 @@ async fn start_child(
     if server_name == "chrome-devtools" {
         // The MCP handshake and its static catalog do not connect Puppeteer.
         // Verify the same child's actual CDP path before publishing readiness.
+        *phase.lock().unwrap() = "browser_targets";
         crate::linux_browser::startup_stage("provider_target_enumeration");
         let response = service.peer().call_tool_once(CallToolRequestParams::new("list_pages"))
             .await.context("Browser MCP could not enumerate pages")?;
@@ -4186,6 +4185,9 @@ for line in sys.stdin:
 
     elif method == 'tools/call':
         if mode == 'crash': sys.exit(1)
+        if mode == 'hang-call':
+            import time
+            time.sleep(600)
         result = {'content': [{'type':'text', 'text': 'provider ' + name}]}
     else: result = {}
     print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}), flush=True)
@@ -4218,6 +4220,69 @@ for line in sys.stdin:
             crate::workspace::repository(&root, "Fixture", &root.join("repository")).unwrap();
         let runtime = Runtime::build(&root, &workspace).await.unwrap();
         (root, runtime)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn audit_regression_browser_provider_failure_retains_owned_targets() {
+        let (root, mut runtime) = lazy_fixture().await;
+        let ready = runtime.ensure_provider("healthy", &CancellationToken::new()).await.unwrap();
+        runtime.providers.insert("chrome-devtools".into(), Provider::new(runtime.providers["healthy"].config.clone()));
+        let state = runtime.providers["chrome-devtools"].state_for("chrome-devtools").await;
+        *state.lock().await = ProviderState::Ready(ready.clone());
+        runtime.browser_pages.lock().await.insert(active_work_session_id(), BrowserPageState {
+            owned: BTreeSet::from([7]), selected: Some(7),
+            proxy_contexts: BTreeMap::from([(7, BrowserProxyContext {
+                target_id: "stable-target".into(), browser_context_id: None, auth_cancel: None,
+            })]),
+        });
+        runtime.invalidate_provider_if_current("chrome-devtools", &ready).await;
+        {
+            let pages = runtime.browser_pages.lock().await;
+            let page = &pages[&active_work_session_id()];
+            assert!(page.owned.is_empty());
+            assert!(page.selected.is_none());
+            assert_eq!(page.proxy_contexts[&7].target_id, "stable-target");
+        }
+        // A late failure from the old child must not clear a newer child's handles.
+        runtime.browser_pages.lock().await.get_mut(&active_work_session_id()).unwrap().owned.insert(9);
+        runtime.invalidate_provider_if_current("chrome-devtools", &ready).await;
+        assert!(runtime.browser_pages.lock().await[&active_work_session_id()].owned.contains(&9));
+        // Synthetic target has no CDP lifecycle; do not pass it to real cleanup.
+        runtime.browser_pages.lock().await.clear();
+        runtime.close().await;
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn audit_regression_timeout_is_failed_and_next_call_reconnects() {
+        let (root, runtime) = lazy_fixture().await;
+        let mut policy = RuntimeConfig::load(&root).unwrap();
+        policy.task_policy.child_call_timeout_secs = 1;
+        policy.save(&root).unwrap();
+        let cancel = CancellationToken::new();
+        let ready = runtime.ensure_provider("healthy", &cancel).await.unwrap();
+        // Force one tools/call to hang after a normal initialize/tools/list.
+        let mut config = runtime.providers["healthy"].config.clone();
+        config.args[2] = "hang-call".into();
+        let phase = StdMutex::new("prepare");
+        let (child, tools, _) = start_child(&root, &runtime.repository,
+            &runtime.execution.target, "fixture-timeout", &config, &phase).await.unwrap();
+        let hanging = Arc::new(ProviderReady {child, tools, first_call_observed: AtomicBool::new(false)});
+        *runtime.providers["healthy"].state.lock().await = ProviderState::Ready(hanging.clone());
+        let result = runtime.call_provider_tool("healthy", &hanging,
+            CallToolRequestParams::new("echo"), &cancel).await.unwrap();
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(result.structured_content.unwrap()["classification"], "child_mcp_call_timeout");
+        assert!(matches!(*runtime.providers["healthy"].state.lock().await, ProviderState::NotStarted));
+        let recovered = runtime.ensure_provider("healthy", &cancel).await.unwrap();
+        assert!(!Arc::ptr_eq(&recovered, &hanging));
+        assert!(runtime.call_provider_tool("healthy", &recovered,
+            CallToolRequestParams::new("echo"), &cancel).await.unwrap().is_error != Some(true));
+        ready.child.close().await;
+        runtime.close().await;
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]

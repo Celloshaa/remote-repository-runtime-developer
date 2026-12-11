@@ -271,6 +271,7 @@ export interface GuidanceMessage {
   direction: 'owner_to_model' | 'model_to_owner';
   owner_text: string;
   close_after_response: boolean;
+  delivered_event_id?: string | null;
   answer_text: string | null;
   answered_at?: number | null;
   created_at: number;
