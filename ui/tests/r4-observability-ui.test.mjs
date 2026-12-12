@@ -22,7 +22,7 @@ test('8.5 Console preserves Oracle behavior without visible prose and adds live-
   assert.match(consoleSource, /User prompt/);
   assert.match(consoleSource, /Execution log/);
   assert.match(consoleSource, /View in Preview/);
-  assert.match(consoleSource, /active Turns · all branches/);
+  assert.match(consoleSource, /open Turns in this view/);
   assert.match(consoleSource, /Load 20 older · lazy/);
   assert.match(consoleSource, /loadRepositoryLogItem/);
   assert.match(consoleSource, /Show more/);
