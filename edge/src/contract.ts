@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 1806b027ffd1f0445319fc148735fa49c1ee238a27d4142b825e22f94f32b132
+// sha256: 83e3688340551a27bce70902a765ec90fd101b7acbb77b4123ba01c2e6336dc9
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "1806b027ffd1f0445319fc148735fa49c1ee238a27d4142b825e22f94f32b132";
+export const CONTRACT_SHA256 = "83e3688340551a27bce70902a765ec90fd101b7acbb77b4123ba01c2e6336dc9";
 export const RELEASE_VERSION = "2.5.24";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
@@ -148,14 +148,14 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "1806b027ffd1f0445319fc148735fa49c1ee238a27d4142b825e22f94f32b132",
+        "contract_sha256": "83e3688340551a27bce70902a765ec90fd101b7acbb77b4123ba01c2e6336dc9",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.24"
       }
     },
     "tools": {}
   },
-  "instructions": "An active Developer Turn is a continuous working session. You MUST ask all owner questions, clarifications and approvals through review.owner_input_requests in Live Guidance, never by ending the host chat. Owner replies continue the same Turn. Pending requests keep the Turn and its resources active without a waiting deadline; only explicit owner cancellation/takeover ends waiting work. Continue independent work while waiting. Do not send a final answer or finalize merely to request input. Developer is local-first. Use discover_tools; search runner_memory. Use exact user_prompt/interaction_id/turn_id. close_repository releases. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files: register it with manage_artifacts before Turn finalization using exact live lease/work_session/turn_id; not source/tests/config/cache/temp. Outputs: use local_url/online_url without Preview. get_preview(path): explicit interactive HTML/site only; external hosting only if requested. Finalize/close never publish Git. Review Handoff and Onboarding every Turn; read fully in each new conversation. Reviews explain progress, evidence and next action. Turn jobs stop on Turn completion; deploy services through their existing lifecycle. Live jobs do not lock unrelated work.",
+  "instructions": "An active Developer Turn is a continuous working session. MUST use review.owner_input_requests for all owner questions/approvals. Owner replies continue the same Turn. Continue independent work while waiting. Do not send a final answer or finalize merely to request input. Pending requests preserve Turn/resources without a deadline. Developer is local-first. Use discover_tools; search runner_memory. Use exact user_prompt/interaction_id/turn_id. close_repository releases. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files: register it with manage_artifacts before Turn finalization using exact live lease/work_session/turn_id; not source/tests/config/cache/temp. Outputs: local_url/online_url; get_preview(path) only for interactive HTML. Finalize/close never publish Git. Review Handoff and Onboarding every Turn; read fully per new conversation. Reviews: progress/evidence/next action. Turn jobs stop on completion; deploy services separately. Live jobs do not lock unrelated work.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
