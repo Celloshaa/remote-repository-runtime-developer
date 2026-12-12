@@ -1391,6 +1391,20 @@ impl RepositoryHistory {
         Ok(())
     }
 
+    /// Owner exchanges retain disposable resources until the reply is reviewed.
+    pub(crate) fn has_pending_owner_input(&self, turn_id: &str) -> Result<bool> {
+        Ok(self.connection()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM turn_guidance g JOIN turns t ON t.turn_id=g.turn_id
+             WHERE g.turn_id=?1 AND t.status='active' AND t.deleted_at IS NULL
+               AND g.direction='model_to_owner'
+               AND (g.answer_text IS NULL OR g.delivered_event_id IS NULL
+                    OR NOT EXISTS(SELECT 1 FROM log_items r
+                        WHERE r.turn_id=g.turn_id AND r.item_id='review:' || g.delivered_event_id
+                          AND r.kind='review' AND r.status='success')))",
+            [turn_id], |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn clear_guidance(&self, conversation_id: &str, turn_id: &str) -> Result<u64> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;

@@ -5160,6 +5160,26 @@ for line in sys.stdin:
         std::fs::write(a.canonical_repository.join("dirty.txt"), "preserve source").unwrap();
         let foreground = b.execution.enter_foreground().unwrap();
         let grace = Duration::from_secs(60);
+        let history = repository_history(&runner, &a).unwrap();
+        let turn = history.active_turn().unwrap().unwrap();
+        history.append_review_with_owner_input_requests(&turn.conversation_id, crate::repository_history::AutoLogItemWrite {
+            item_id: "review:idle-owner-question", turn_id: &turn.turn_id, occurred_at: 3,
+            kind: "review", tool: None, summary: "Need owner clarification", status: Some("success"),
+            request_preview: None, result_preview: None, detail: None,
+        }, &["Which option should I use?"]).unwrap();
+        let request = history.guidance(&turn.turn_id).unwrap().remove(0);
+        assert!(crate::turn_resources::quiesce_idle_resources(&runner, std::time::Instant::now() + grace * 100, grace).await.is_empty());
+        assert!(!a.runtime.provider_processes().await.is_empty(), "owner waiting has no resource deadline");
+        history.reply_to_owner_input_request(&turn.conversation_id, &turn.turn_id, &request.guidance_id, "Option A", 4).unwrap();
+        history.deliver_guidance(&turn.turn_id, "idle-owner-response").unwrap();
+        assert!(history.has_pending_owner_input(&turn.turn_id).unwrap(), "unreviewed replies retain resources too");
+        history.append_log_item_auto(crate::repository_history::AutoLogItemWrite {
+            item_id: "review:idle-owner-response", turn_id: &turn.turn_id, occurred_at: 5,
+            kind: "review", tool: None, summary: "Owner reply consumed", status: Some("success"),
+            request_preview: None, result_preview: None, detail: None,
+        }).unwrap();
+        assert!(!history.has_pending_owner_input(&turn.turn_id).unwrap());
+        drop(a.execution.enter_foreground().unwrap());
         assert!(crate::turn_resources::quiesce_idle_resources(&runner, std::time::Instant::now() + grace, grace).await.is_empty());
         assert!(a.runtime.provider_processes().await.is_empty());
         assert!(!b.runtime.provider_processes().await.is_empty());

@@ -37,6 +37,22 @@ pub(crate) async fn quiesce_idle_resources(runner: &crate::server::Runner, now: 
     let mut errors = Vec::new();
     for lease in runner.leases.live_leases() {
         let Some(_transition) = lease.execution.begin_idle_quiescence(now, grace) else { continue; };
+        // Waiting for an owner is active work, not abandoned disposable state.
+        let sessions = lease.sessions.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect::<Vec<_>>();
+        let pending_owner = (|| -> anyhow::Result<bool> {
+            let history = crate::repository_history::RepositoryHistory::open(&runner.config_dir, &lease.canonical_repository)?;
+            for session in &sessions {
+                if let Some(turn) = session.current_turn_id() {
+                    if history.has_pending_owner_input(&turn)? { return Ok(true); }
+                }
+            }
+            Ok(false)
+        })();
+        match pending_owner {
+            Ok(true) => continue,
+            Err(error) => { errors.push(format!("Owner-input resource ownership: {error:#}")); continue; },
+            Ok(false) => {}
+        }
         // Durable downstream tasks may still need their provider connection.
         match crate::task_bridge::pending_awareness(&runner.config_dir, &lease.canonical_repository) {
             Ok(tasks) if tasks.iter().any(|task| !task.task.status().is_terminal()) => continue,
@@ -45,8 +61,7 @@ pub(crate) async fn quiesce_idle_resources(runner: &crate::server::Runner, now: 
         }
         #[cfg(target_os = "linux")]
         {
-            let sessions = lease.sessions.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect::<Vec<_>>();
-            for session in sessions {
+            for session in &sessions {
                 if let Some(turn) = session.current_turn_id() {
                     if let Err(error) = crate::linux_browser::close_turn_targets(&runner.config_dir, &lease.canonical_repository, &session.id, &turn).await {
                         errors.push(format!("Idle Browser cleanup: {error:#}"));
