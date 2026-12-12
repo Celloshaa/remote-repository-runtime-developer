@@ -287,7 +287,7 @@ fn check() -> Result<()> {
     gates::verify_release_entrypoints(&root)?;
     gates::verify_architecture_oracles(&root)?;
     gates::verify_model_comprehension_gate(&root)?;
-    gates::verify_engineering_evidence(&root)?;
+    gates::verify_delivery_policy(&root)?;
     gates::run_static_toolchain(&root)?;
     Ok(())
 }

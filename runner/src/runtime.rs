@@ -65,6 +65,7 @@ impl From<anyhow::Error> for ExecutionFailure {
 type ChildService = RunningService<RoleClient, ClientConfig>;
 
 struct Child {
+    pid: Option<u32>,
     peer: Peer<RoleClient>,
     service: Mutex<Option<ChildService>>,
 }
@@ -1777,6 +1778,18 @@ impl Runtime {
         }
     }
 
+    pub(crate) async fn provider_processes(&self) -> Vec<(u32, String)> {
+        let mut processes = Vec::new();
+        for (name, provider) in &self.providers {
+            for state in provider.all_states().await {
+                if let ProviderState::Ready(ready) = &*state.lock().await {
+                    if let Some(pid) = ready.child.pid { processes.push((pid, name.clone())); }
+                }
+            }
+        }
+        processes
+    }
+
     pub async fn close(&self) {
         let mut children = Vec::new();
         for provider in self.providers.values() {
@@ -3272,6 +3285,7 @@ async fn start_child(
 ) -> Result<(Arc<Child>, Vec<Tool>, ProviderStartupTiming)> {
     let total_started = Instant::now();
     let client = child_client();
+    let mut child_pid = None;
     #[cfg(target_os = "linux")]
     crate::linux_browser::startup_stage("provider_preparation");
 
@@ -3395,6 +3409,7 @@ async fn start_child(
             crate::linux_browser::startup_provider_spawned(transport.id());
             crate::linux_browser::startup_stage("mcp_handshake");
         }
+        child_pid = transport.id();
         let transport_ms = elapsed_ms(transport_started);
         let initialize_started = Instant::now();
         *phase.lock().unwrap() = "initialize";
@@ -3495,6 +3510,7 @@ async fn start_child(
         total_ms: elapsed_ms(total_started),
     };
     let child = Arc::new(Child {
+        pid: child_pid,
         peer: service.peer().clone(),
         service: Mutex::new(Some(service)),
     });

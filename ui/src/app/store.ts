@@ -140,6 +140,7 @@ export interface AppState {
   historyTurn: string | null;
   historyDetails: Record<string, ReadLogItemOutput | undefined>;
   historyDetailLoading: string[];
+  historyBranch: string;
   historyLoading: boolean;
   historyError: string | null;
   executionOutput: { jobId: string; text: string; done: boolean } | null;
@@ -206,7 +207,7 @@ export function createAppStore() {
     executions: [],
     executionOutput: null,
     historyTurn: null,
-    historyDetails: {}, historyDetailLoading: [], historyLoading: false, historyError: null,
+    historyBranch: '', historyDetails: {}, historyDetailLoading: [], historyLoading: false, historyError: null,
   });
 
   let capabilitiesGeneration = 0;
@@ -220,7 +221,7 @@ export function createAppStore() {
       executionOutput: null,
       historyRepository: null,
       historyTurn: null,
-      historyDetails: {}, historyDetailLoading: [], historyLoading: false, historyError: null,
+      historyBranch: '', historyDetails: {}, historyDetailLoading: [], historyLoading: false, historyError: null,
     });
   }
 
@@ -913,7 +914,7 @@ export function createAppStore() {
         } : {}),
       });
     }
-    return order.map(turnId => byId.get(turnId)!).filter(Boolean);
+    return order.map(turnId => byId.get(turnId)!).filter(Boolean).sort((a, b) => b.started_at - a.started_at || b.turn_id.localeCompare(a.turn_id));
   }
 
   function repositoryOutputConsistent(opened: OpenRepositoryOutput): boolean {
@@ -995,6 +996,7 @@ export function createAppStore() {
       const page = await readRepositoryHistory(runner, project, {
         limit: 10,
         scope: repositoryScope ? 'repository' : 'conversation',
+        branch: repositoryScope ? state.historyBranch || undefined : undefined,
         conversationId: selectedConversation,
       });
       if (state.selectedRunner !== runner || state.workspacePath !== repositoryPath) return;
@@ -1035,6 +1037,12 @@ export function createAppStore() {
     }
   }
 
+  async function filterRepositoryHistory(branch: string): Promise<void> {
+    if (state.historyLoading) return;
+    setState({historyBranch: branch.trim(), historyRepository: null, historyTurn: null});
+    await refreshRepositoryHistory();
+  }
+
   async function loadOlderRepositoryHistory(): Promise<void> {
     const snapshot = state.historyRepository;
     const runner = state.selectedRunner;
@@ -1046,6 +1054,7 @@ export function createAppStore() {
       const repositoryScope = historyView(state.view);
       const page = await readRepositoryHistory(runner, snapshot.project, {
         scope: repositoryScope ? 'repository' : 'conversation',
+        branch: repositoryScope ? state.historyBranch || undefined : undefined,
         conversationId: repositoryScope ? undefined : snapshot.conversation?.conversation_id,
         cursor,
         limit: 10,
@@ -2020,7 +2029,7 @@ export function createAppStore() {
     loadCapabilities, changeCapability,
     loadPlan,
     stopPlanObservation,
-    refreshRepositoryHistory, refreshRepositoryTurn, deleteRepositoryHistoryTurn, clearRepositoryHistoryTurns, resetRepositoryHistoryHandoff, loadOlderRepositoryHistory, loadRepositoryTurn, loadOlderRepositoryTurnLogs, loadOlderRepositoryTurnArtifacts, loadRepositoryLogItem,
+    filterRepositoryHistory, refreshRepositoryHistory, refreshRepositoryTurn, deleteRepositoryHistoryTurn, clearRepositoryHistoryTurns, resetRepositoryHistoryHandoff, loadOlderRepositoryHistory, loadRepositoryTurn, loadOlderRepositoryTurnLogs, loadOlderRepositoryTurnArtifacts, loadRepositoryLogItem,
     repositoryTurns, currentRepositoryHandoff, latestRepositoryTurn, repositoryLogItemDetail,
     historyLink, openRepositorySourceTurn, planLink,
     loadExecutions,

@@ -1461,6 +1461,7 @@ fn turn_header_page_value(
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct OwnerRepositoryHistoryQuery {
+    pub branch: Option<String>,
     pub view: Option<String>,
     pub scope: Option<String>,
     pub conversation_id: Option<String>,
@@ -1512,14 +1513,13 @@ pub(crate) fn owner_history_repository(
     matched.context("Selected repository Turn or Conversation is unavailable")
 }
 
-fn owner_project_turn_page(runner: &Runner, project: &str, root: &std::path::Path, cursor: Option<&str>, limit: usize) -> Result<Value> {
+fn owner_project_turn_page(runner: &Runner, project: &str, root: &std::path::Path, cursor: Option<&str>, limit: usize, branch_filter: Option<&str>) -> Result<Value> {
     let before = cursor.map(crate::repository_history::decode_turn_cursor).transpose()?;
     let mut turns = Vec::new();
-    let mut active = Vec::new();
     let mut has_more = false;
     for (root, branch) in crate::workspace::project_roots(&runner.config_dir, project, root)? {
         let history = repository_history_for_repository(runner, &root)?;
-        let (page, next) = history.evidence_turn_page(None, None, None, before.as_ref(), limit)?;
+        let (page, next) = history.evidence_turn_page_for_branch(None, None, None, before.as_ref(), limit, branch_filter)?;
         has_more |= next.is_some();
         let header = |turn: &crate::repository_history::TurnRecord| -> Result<Value> {
             let mut value = turn_header_value(&history, turn)?;
@@ -1527,16 +1527,12 @@ fn owner_project_turn_page(runner: &Runner, project: &str, root: &std::path::Pat
             Ok(value)
         };
         for turn in page { turns.push((turn.started_at, turn.turn_id.clone(), header(&turn)?)); }
-        if before.is_none() && let Some(turn) = history.active_turn()? { active.push(header(&turn)?); }
     }
     turns.sort_by(|a, b| (&b.0, &b.1).cmp(&(&a.0, &a.1)));
     has_more |= turns.len() > limit;
     turns.truncate(limit);
     let next = if has_more { turns.last().map(|(started_at, turn_id, _)| crate::repository_history::TurnPageCursor { started_at: *started_at, turn_id: turn_id.clone() }) } else { None };
-    let mut headers: Vec<Value> = turns.into_iter().map(|(_, _, header)| header).collect();
-    // Never hide ongoing work behind a page of more recent completed Turns.
-    for turn in active { if !headers.iter().any(|header| header["turn_id"] == turn["turn_id"]) { headers.push(turn); } }
-    if before.is_none() { headers.sort_by(|a, b| (b["status"] == "active").cmp(&(a["status"] == "active")).then_with(|| b["started_at"].as_u64().cmp(&a["started_at"].as_u64())).then_with(|| b["turn_id"].as_str().cmp(&a["turn_id"].as_str()))); }
+    let headers: Vec<Value> = turns.into_iter().map(|(_, _, header)| header).collect();
     Ok(json!({"turns":headers,"has_more":has_more,"next_cursor":next.as_ref().map(crate::repository_history::encode_turn_cursor).transpose()?}))
 }
 
@@ -1582,7 +1578,7 @@ pub(crate) fn owner_repository_history(
             anyhow::bail!("owner repository history log/artifact filters require turn_id");
         }
         let limit = owner_history_limit(query.limit, 10, 10, "owner history limit")?;
-        let page = owner_project_turn_page(runner, project, &resolved.canonical_repository, query.cursor.as_deref(), limit)?;
+        let page = owner_project_turn_page(runner, project, &resolved.canonical_repository, query.cursor.as_deref(), limit, query.branch.as_deref())?;
         let selected = history.latest_conversation()?;
         return Ok(json!({"kind":"repository_history","project":project,
             "repository":resolved.canonical_repository.to_string_lossy(),
@@ -1730,9 +1726,12 @@ fn query_history(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
         return Ok(outcome);
     }
     let session = current_work_session(&lease);
-    let history = match repository_history(runner, &lease) {
+    let history = match if !lease.project_name.is_empty() && (input.conversation_id.is_some() || input.turn_id.is_some()) {
+        owner_history_repository(runner, &lease.project_name, input.conversation_id.as_deref(), input.turn_id.as_deref(), None)
+            .and_then(|root| repository_history_for_repository(runner, &root))
+    } else { repository_history(runner, &lease) } {
         Ok(history) => history,
-        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+        Err(error) => return Ok(history_error(error)),
     };
     let conversation_id = input.conversation_id.as_deref().unwrap_or(&session.id);
     let conversation = match conversation_value(&history, conversation_id) {
@@ -1740,6 +1739,17 @@ fn query_history(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
         Err(error) => return Ok(history_error(error)),
     };
 
+    if input.scope.as_deref() == Some("repository") && input.view.is_none() && input.turn_id.is_none() {
+        if input.conversation_id.is_some() {
+            return Ok(tool_error(ToolErrorContentCode::InvalidConfig, "Repository scope cannot be combined with conversation_id"));
+        }
+        let limit = match history_limit(input.limit, 10, 10, "query_history limit") {
+            Ok(limit) => limit, Err(outcome) => return Ok(outcome),
+        };
+        let page = owner_project_turn_page(runner, &lease.project_name, lease.project_repository(), input.cursor.as_deref(), limit, input.branch.as_deref())?;
+        return Ok(Outcome::Tool(mcp::structured_result(json!({"kind":"turn_bundles", "conversation":conversation,
+            "turns":page["turns"], "has_more":page["has_more"], "next_cursor":page["next_cursor"]}))));
+    }
     let value = if input.scope.as_deref() == Some("repository")
         && input.view.as_deref() == Some("artifacts")
         && input.turn_id.is_none()
@@ -2032,7 +2042,7 @@ async fn open_repository(
     runner_slug: Option<&str>,
     cancellation: &CancellationToken,
 ) -> Result<Outcome> {
-    let input: OpenRepositoryInput = match input(call) {
+    let mut input: OpenRepositoryInput = match input(call) {
         Ok(input) => input,
         Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
     };
@@ -2066,16 +2076,50 @@ async fn open_repository(
     };
     let project_workspace = crate::workspace::repository(&runner.config_dir, &snapshot.project_name, &snapshot.canonical_repository)?;
     let host_owner = crate::activity::transport::current_host_session_hash();
+    // Existing histories are the branch assignment authority, not a second registry.
+    let mut assignment = None;
+    for (root, branch) in crate::workspace::project_roots(&runner.config_dir, &snapshot.project_name, &snapshot.canonical_repository)? {
+        let history = repository_history_for_repository(runner, &root)?;
+        if let Some(id) = history.bound_conversation(host_owner.as_deref(), input.conversation_id.as_deref())? {
+            let branch = history.conversation(&id)?.and_then(|value| value.metadata)
+                .and_then(|value| value.get("workspace_branch").cloned())
+                .map(|value| value.as_str().map(str::to_owned))
+                .unwrap_or_else(|| if root == snapshot.canonical_repository { None } else { branch });
+            if assignment.is_some() {
+                return Ok(tool_error(ToolErrorContentCode::SessionMismatch, "Conversation is bound to multiple Workspaces; select an exact Conversation before continuing"));
+            }
+            assignment = Some((root, branch));
+        }
+    }
+    let mut reassigned_from = None;
+    if let Some((root, branch)) = assignment {
+        if input.branch.is_none() {
+            input.branch = branch;
+        } else if branch != input.branch {
+            if input.authorize_branch_change != Some(true) {
+                return Ok(tool_error(ToolErrorContentCode::InvalidConfig, "Conversation branch is already assigned; creating or changing it requires explicit owner authorization via authorize_branch_change"));
+            }
+            reassigned_from = Some(root);
+        }
+    }
+    if input.branch.is_some() && input.base_ref.is_some() && input.authorize_branch_change != Some(true) {
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, "Branch creation requires explicit owner authorization via authorize_branch_change"));
+    }
     let candidate_owner = host_owner.clone().or_else(|| input.conversation_id.as_ref().map(|id| format!("explicit:{id}")));
     let candidate_id = crate::workspace::requested_id(&project_workspace, input.branch.as_deref());
     if input.take_over == Some(true) && input.branch.is_none() {
         return Ok(tool_error(ToolErrorContentCode::InvalidConfig, "take_over requires an explicit branch"));
     }
-    let previous_owners = runner.leases.repository_owner_conflicts(&snapshot.canonical_repository,
+    let mut previous_owners = runner.leases.repository_owner_conflicts(&snapshot.canonical_repository,
         &candidate_id, input.branch.as_deref(), candidate_owner.as_deref());
     if !previous_owners.is_empty() && input.take_over != Some(true) {
         return Ok(tool_error(ToolErrorContentCode::RepositoryInUse,
             &format!("branch {:?} already has another live owner. If the owner explicitly requests handover, retry with take_over=true after previous work has stopped; otherwise continue or close the existing session", input.branch)));
+    }
+    if let Some(root) = reassigned_from.as_ref() {
+        if let Some(previous) = runner.leases.get_by_repository_for_conversation(root, candidate_owner.as_deref()) {
+            if !previous_owners.iter().any(|owner| owner.token() == previous.token()) { previous_owners.push(previous); }
+        }
     }
     // Fence every previous owner before checking idleness. Existing execution
     // transitions prevent a late invocation from racing the ownership transfer.
@@ -2128,13 +2172,13 @@ async fn open_repository(
         runner.leases.remove(&previous.token());
         previous.activity.changed.notify_waiters();
     }
-    let conversation_owner_hash = host_owner;
+    let conversation_owner_hash = host_owner.clone();
     let conversation =
         match repository_history_for_repository(runner, &workspace.root).and_then(
             |history| {
                 history.resolve_conversation(
                     conversation_owner_hash.as_deref(),
-                    input.conversation_id.as_deref(),
+                    if reassigned_from.is_some() { None } else { input.conversation_id.as_deref() },
                     crate::activity::now(),
                 )
             },
@@ -2147,6 +2191,7 @@ async fn open_repository(
                 ));
             }
         };
+    repository_history_for_repository(runner, &workspace.root)?.record_conversation_branch(&conversation.conversation_id, workspace.branch.as_deref())?;
     let conversation_owner_hash = Some(
         conversation_owner_hash
             .unwrap_or_else(|| format!("explicit:{}", conversation.conversation_id)),
@@ -2236,6 +2281,9 @@ async fn open_repository(
         }
     }
 
+    if let (Some(root), Some(host)) = (reassigned_from, host_owner.as_deref()) {
+        repository_history_for_repository(runner, &root)?.unbind_host(host)?;
+    }
     drop(project_read);
     open_repository_output(
         runner,
@@ -3263,6 +3311,9 @@ async fn invoke(
     if let Err(outcome) = apply_invoke_handoff(runner, &lease, &input) {
         return Ok(outcome);
     }
+    let preflight = match lease.execution.enter_foreground() {
+        Ok(permit) => permit, Err(conflict) => return Ok(execution_conflict(conflict, "invoke")),
+    };
     let read_only = match crate::activity::ACTIVE_SESSION
         .scope(
             session.clone(),
@@ -3275,6 +3326,7 @@ async fn invoke(
         Ok(value) => value,
         Err(failure) => return core_failure(failure),
     };
+    drop(preflight);
     if read_only || input.tool.starts_with("shrimp__") {
         publish_post_tool_correlation(runner, &lease, &session, &linked_event_id, &input.tool);
         return crate::activity::ACTIVE_SESSION
@@ -4266,6 +4318,16 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
             .unwrap_or_else(|| "closed".to_owned()),
         None => "interrupted".to_owned(),
     };
+    if status == "completed" {
+        if let Some(task) = session.current_task_id() {
+            let guard = runner.leases.shrimp_guard(lease.project_repository());
+            let _task_read = guard.lock().await;
+            if crate::plan::task_status(&runner.config_dir, &lease.project_name, &task)?.as_deref() == Some("in_progress") {
+                return Ok(tool_error(ToolErrorContentCode::InvalidConfig,
+                    &format!("Shrimp task {task} is still in_progress. Reconcile this task through Shrimp before successful finalization; use a truthful open/failed outcome if work remains.")));
+            }
+        }
+    }
     let transition = match lease.execution.begin_repository_transition() {
         Ok(permit) => permit,
         Err(conflict) => return Ok(execution_conflict(conflict, "close_repository")),
@@ -4955,12 +5017,12 @@ for line in sys.stdin:
 
     #[tokio::test]
     #[cfg(target_os = "linux")]
-    async fn owner_project_branch_turns_list_and_route_exact_workspace() {
+    async fn platform_unification_project_history_and_exact_routing() {
         let (root, repository, runner) = runner_fixture();
         let mut opened = Vec::new();
         for branch in ["feature/alpha", "feature/beta", "feature/gamma", "feature/delta"] {
             let result = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
-                json!({"repository":"Fixture","branch":branch,"base_ref":"main","interaction_id":Uuid::new_v4().to_string()}), branch).await;
+                json!({"repository":"Fixture","branch":branch,"authorize_branch_change":true,"base_ref":"main","interaction_id":Uuid::new_v4().to_string()}), branch).await;
             assert_ne!(result["isError"], true, "{result}");
             opened.push((branch, structured_content(&result).clone()));
         }
@@ -4996,8 +5058,16 @@ for line in sys.stdin:
         }
         let page = owner_repository_history(&runner, "Fixture", &query).unwrap();
         let rows = page["history"]["turns"].as_array().unwrap();
-        assert_eq!(rows.iter().filter(|row| row["status"] == "active").count(), 4, "all ongoing work stays visible ahead of newer terminal history");
-        assert!(rows[..4].iter().all(|row| row["status"] == "active" && row["metadata"]["git_branch"].is_string()));
+        assert_eq!(rows.len(), 10, "repository history is a strict newest-first page");
+        assert!(rows.iter().all(|row| row["status"] == "completed"));
+        let active = crate::activity::active_sessions(&root, &runner.leases);
+        assert_eq!(active.len(), 1, "linked Workspaces are one logical Project");
+        assert_eq!(active[0]["active_turns"].as_array().unwrap().len(), 4);
+        let filtered = owner_repository_history(&runner, "Fixture", &OwnerRepositoryHistoryQuery {
+            branch: Some("feature/beta".into()), ..query.clone()
+        }).unwrap();
+        assert_eq!(filtered["history"]["turns"].as_array().unwrap().len(), 1);
+        assert_eq!(filtered["history"]["turns"][0]["metadata"]["git_branch"], "feature/beta");
         assert_eq!(page["history"]["has_more"], true);
         let older = owner_repository_history(&runner, "Fixture", &OwnerRepositoryHistoryQuery {
             cursor:page["history"]["next_cursor"].as_str().map(str::to_owned), ..query
@@ -5011,10 +5081,100 @@ for line in sys.stdin:
 
     #[tokio::test]
     #[cfg(target_os = "linux")]
+    async fn platform_unification_sticky_branch_requires_owner_change() {
+        let (root, repository, runner) = runner_fixture();
+        let denied = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
+            json!({"repository":"Fixture","branch":"feature/alpha","base_ref":"main"}), "sticky").await;
+        assert_eq!(denied["isError"], true);
+        assert!(!branch_fixture_git(&repository, &["branch", "--list", "feature/alpha"]).contains("feature/alpha"));
+        let opened = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
+            json!({"repository":"Fixture","branch":"feature/alpha","base_ref":"main","authorize_branch_change":true}), "sticky").await;
+        assert_ne!(opened["isError"], true, "{opened}");
+        let a = structured_content(&opened);
+        let resumed = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
+            json!({"repository":"Fixture"}), "sticky").await;
+        assert_eq!(structured_content(&resumed)["lease"], a["lease"]);
+        let forbidden = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
+            json!({"repository":"Fixture","branch":"feature/beta","base_ref":"main","take_over":true}), "sticky").await;
+        assert_eq!(forbidden["isError"], true, "takeover is not branch reassignment");
+        assert!(branch_fixture_git(&repository, &["branch", "--list", "feature/beta"]).is_empty());
+        let changed = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
+            json!({"repository":"Fixture","branch":"feature/beta","base_ref":"main","authorize_branch_change":true}), "sticky").await;
+        assert_ne!(changed["isError"], true, "{changed}");
+        let b = structured_content(&changed);
+        assert!(runner.leases.get(a["lease"].as_str().unwrap()).is_none());
+        let resumed = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
+            json!({"repository":"Fixture"}), "sticky").await;
+        assert_eq!(structured_content(&resumed)["lease"], b["lease"]);
+        for lease in runner.leases.live_leases() { lease.runtime.close().await; }
+        drop(runner); std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn platform_unification_idle_resources_preserve_foreground_and_continuity() {
+        let (root, _repository, runner) = runner_fixture();
+        let mut states = Vec::new();
+        for branch in ["feature/alpha", "feature/beta"] {
+            let opened = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
+                json!({"repository":"Fixture","branch":branch,"base_ref":"main","authorize_branch_change":true}), branch).await;
+            assert_ne!(opened["isError"], true, "{opened}");
+            states.push(structured_content(&opened).clone());
+        }
+        let a = runner.leases.get(states[0]["lease"].as_str().unwrap()).unwrap();
+        let b = runner.leases.get(states[1]["lease"].as_str().unwrap()).unwrap();
+        assert!(!a.runtime.provider_processes().await.is_empty());
+        let resources = crate::turn_resources::snapshot(&root, &runner.leases, Vec::new()).await;
+        assert!(resources["processes"].as_array().unwrap().iter().any(|row| row["owner"]["branch"] == "feature/alpha"));
+        assert!(!resources.to_string().contains(&a.token()));
+        std::fs::write(a.canonical_repository.join("dirty.txt"), "preserve source").unwrap();
+        let foreground = b.execution.enter_foreground().unwrap();
+        let grace = Duration::from_secs(60);
+        assert!(crate::turn_resources::quiesce_idle_resources(&runner, std::time::Instant::now() + grace, grace).await.is_empty());
+        assert!(a.runtime.provider_processes().await.is_empty());
+        assert!(!b.runtime.provider_processes().await.is_empty());
+        assert_eq!(std::fs::read_to_string(a.canonical_repository.join("dirty.txt")).unwrap(), "preserve source");
+        assert_eq!(repository_history(&runner, &a).unwrap().active_turn().unwrap().unwrap().turn_id, states[0]["turn_id"]);
+        assert!(a.execution.idle_deadline(grace).is_none());
+        let resumed = dispatch_fixture_with_host_session(&runner, INVOKE, json!({"lease":states[0]["lease"],"tool":"octofs__view","arguments":{"path":"dirty.txt"}}), "feature/alpha").await;
+        assert_ne!(resumed["isError"], true, "{resumed}");
+        assert!(!a.runtime.provider_processes().await.is_empty());
+        drop(foreground);
+        for lease in runner.leases.live_leases() { lease.runtime.close().await; }
+        drop(a); drop(b); drop(runner); std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn platform_unification_only_captured_in_progress_task_blocks_success() {
+        let (root, repository, runner) = runner_fixture();
+        let opened = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY, json!({"repository":"Fixture"}), "task-owner").await;
+        let state = structured_content(&opened);
+        let lease = runner.leases.get(state["lease"].as_str().unwrap()).unwrap();
+        let task = Uuid::new_v4().to_string();
+        let planner = repository.join(".developer/planner"); std::fs::create_dir_all(&planner).unwrap();
+        let path = planner.join("tasks.json");
+        let write = |status: &str| std::fs::write(&path, serde_json::to_vec(&json!({"tasks":[{"id":task,"name":"Tracked fixture","status":status}]})).unwrap()).unwrap();
+        write("in_progress");
+        let captured: InvokeInput = serde_json::from_value(json!({"lease":state["lease"],"turn_id":state["turn_id"],"tool":"shrimp__get_task_detail","arguments":{"taskId":task},"handoff_delta":{},"next_action":"Inspect task"})).unwrap();
+        crate::activity::reconcile_task(&root, &lease, &captured);
+        let finish = json!({"lease":state["lease"],"outcome":"completed","final_summary":"Fixture complete"});
+        let blocked = dispatch_fixture_with_host_session(&runner, "finalize_turn", finish.clone(), "task-owner").await;
+        assert_eq!(blocked["isError"], true, "{blocked}");
+        assert!(blocked.to_string().contains("still in_progress"));
+        assert!(repository_history(&runner, &lease).unwrap().active_turn().unwrap().is_some());
+        write("completed");
+        let closed = dispatch_fixture_with_host_session(&runner, "finalize_turn", finish, "task-owner").await;
+        assert_ne!(closed["isError"], true, "{closed}");
+        lease.runtime.close().await; drop(lease); drop(runner); std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn branch_workspace_concurrent_owners_history_and_preserved_reopen_git_rules() {
         let (root, repository, runner) = runner_fixture();
         crate::repository_policy::write(&repository, "Canonical Project policy").unwrap();
-        let open = |branch: &str| json!({"repository":"Fixture","branch":branch,"base_ref":"main","interaction_id":Uuid::new_v4().to_string()});
+        let open = |branch: &str| json!({"repository":"Fixture","branch":branch,"authorize_branch_change":true,"base_ref":"main","interaction_id":Uuid::new_v4().to_string()});
         let input_a = open("feature/a");
         let (a, b) = tokio::join!(
             dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY, input_a.clone(), "owner-a"),
@@ -5075,11 +5235,11 @@ for line in sys.stdin:
         assert_eq!(structured_content(&effective)["ruleset"], rules);
         assert_eq!(serde_json::to_value(crate::git_rules::load(&lb.canonical_repository).unwrap()).unwrap(), rules);
         let forbidden = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
-            json!({"repository":"Fixture","branch":"invalid-fixture","base_ref":current}), "invalid-owner").await;
+            json!({"repository":"Fixture","branch":"invalid-fixture","authorize_branch_change":true,"base_ref":current}), "invalid-owner").await;
         assert_eq!(forbidden["isError"], true, "{forbidden}");
         assert!(crate::workspace::repository_branch(&root, "Fixture", &repository, Some("feature/rejected"), Some("feature/a")).is_err());
         let allowed = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
-            json!({"repository":"Fixture","branch":"feature/c","base_ref":current}), "owner-c").await;
+            json!({"repository":"Fixture","branch":"feature/c","authorize_branch_change":true,"base_ref":current}), "owner-c").await;
         assert_ne!(allowed["isError"], true, "{allowed}");
         let remote = root.join("origin-fixture.git");
         branch_fixture_git(&repository, &["init", "--bare", remote.to_str().unwrap()]);
@@ -5167,9 +5327,9 @@ for line in sys.stdin:
         use futures_util::FutureExt;
         let (root, repository, runner) = runner_fixture();
         let a = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
-            json!({"repository":"Fixture","branch":"feature/a","base_ref":"main"}), "a").await;
+            json!({"repository":"Fixture","branch":"feature/a","authorize_branch_change":true,"base_ref":"main"}), "a").await;
         let b = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
-            json!({"repository":"Fixture","branch":"feature/b","base_ref":"main"}), "b").await;
+            json!({"repository":"Fixture","branch":"feature/b","authorize_branch_change":true,"base_ref":"main"}), "b").await;
         assert_ne!(a["isError"], true, "{a}"); assert_ne!(b["isError"], true, "{b}");
         let a = structured_content(&a); let b = structured_content(&b);
         let la = runner.leases.get(a["lease"].as_str().unwrap()).unwrap();

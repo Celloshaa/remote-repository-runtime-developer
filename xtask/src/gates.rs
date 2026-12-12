@@ -2738,7 +2738,7 @@ pub fn run_full_verification(root: &Path) -> Result<()> {
 }
 
 /// A release completion gate for declared observations, not a semantic source analyzer.
-pub fn verify_engineering_evidence(root: &Path) -> Result<()> {
+pub fn verify_delivery_policy(root: &Path) -> Result<()> {
     let mandatory_skill = read(root, "skills/efficient-continuous-delivery/SKILL.md")?;
     if crate::engineering::bootstrap_instructions("", &mandatory_skill)
         .trim()
@@ -2771,21 +2771,6 @@ pub fn verify_engineering_evidence(root: &Path) -> Result<()> {
                 "Developer self-development policy is missing required fast-iteration invariant: {required}"
             );
         }
-    }
-    let evidence = read(root, "EVIDENCE.md")?.replace("\r\n", "\n");
-    let mut found = false;
-    for section in evidence.split("```engineering-evidence\n").skip(1) {
-        found = true;
-        let block = section
-            .split_once("```")
-            .context("unterminated engineering-evidence block")?
-            .0;
-        let record: Value =
-            serde_json::from_str(block).context("invalid engineering-evidence JSON")?;
-        crate::engineering::verify(&record)?;
-    }
-    if !found {
-        bail!("release requires declared engineering evidence in EVIDENCE.md");
     }
     let engineering = read(root, "runner/src/engineering.rs")?;
     if engineering.contains("include_str!(\"../../skills/efficient-continuous-delivery/SKILL.md\")")

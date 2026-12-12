@@ -239,6 +239,9 @@ mod tests {
             assert!(bootstrap.contains("GitHub MCP"));
             assert!(bootstrap.contains("single canonical target updater"));
             assert!(bootstrap.contains("Shrimp"));
+            for evidence in ["Before every hosted dispatch", "source area", "previously green gates", "accepted source SHA", "run ID", "existing repository Handoff verification"] {
+                assert!(bootstrap.contains(evidence), "missing delivery evidence invariant: {evidence}");
+            }
         }
     }
     #[test]

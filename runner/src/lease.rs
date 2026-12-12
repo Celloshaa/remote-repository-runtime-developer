@@ -2,11 +2,13 @@
 //!
 //! LeaseMap synchronization is a short-lived std mutex around lookup/insert/remove only.
 //! It is never held across native execution or across native execution. Per-lease execution state is also a short synchronous registration lock, never an async queue. There is no TTL, renewal, reaper,
-//! persistence or recovery: a Runner restart drops every lease by design.
+//! persistence or recovery: a Runner restart drops every lease by design. Inactivity may quiesce
+//! disposable Runtime resources without expiring the lease or changing semantic Turn state.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
 
@@ -23,6 +25,8 @@ struct ExecutionStateInner {
     repository_transition: bool,
     closing: bool,
     owners: usize,
+    last_activity: Instant,
+    quiesced: bool,
 }
 
 impl Default for ExecutionStateInner {
@@ -32,6 +36,8 @@ impl Default for ExecutionStateInner {
             repository_transition: false,
             closing: false,
             owners: 1,
+            last_activity: Instant::now(),
+            quiesced: false,
         }
     }
 }
@@ -75,9 +81,26 @@ impl ExecutionState {
             return Err(ExecutionConflict::RepositoryTransition);
         }
         inner.foreground = inner.foreground.saturating_add(1);
+        inner.last_activity = Instant::now();
+        inner.quiesced = false;
         Ok(ForegroundPermit {
             state: Arc::clone(self),
         })
+    }
+
+    pub(crate) fn idle_deadline(&self, grace: Duration) -> Option<Instant> {
+        let inner = self.inner();
+        (!inner.quiesced && !inner.closing && inner.foreground == 0 && !inner.repository_transition).then(|| inner.last_activity + grace)
+    }
+
+    /// Same transition fence as explicit close; no lease expiry or semantic completion.
+    pub(crate) fn begin_idle_quiescence(self: &Arc<Self>, now: Instant, grace: Duration) -> Option<RepositoryTransitionPermit> {
+        let mut inner = self.inner();
+        if inner.foreground != 0 || inner.repository_transition || inner.closing || inner.quiesced
+            || now.saturating_duration_since(inner.last_activity) < grace { return None; }
+        inner.repository_transition = true;
+        inner.quiesced = true;
+        Some(RepositoryTransitionPermit { state: Arc::clone(self) })
     }
 
     pub fn retain_owner(&self) -> Result<(), ExecutionConflict> {
@@ -134,6 +157,7 @@ impl Drop for ForegroundPermit {
     fn drop(&mut self) {
         let mut inner = self.state.inner();
         inner.foreground = inner.foreground.saturating_sub(1);
+        inner.last_activity = Instant::now();
     }
 }
 impl Drop for RepositoryTransitionPermit {

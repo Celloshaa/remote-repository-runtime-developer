@@ -2509,7 +2509,7 @@ pub(crate) fn handoff_summary_scoped(
 }
 
 pub(crate) fn reconcile_task(config: &Path, lease: &Lease, input: &InvokeInput) {
-    if input.tool != "shrimp__execute_task" {
+    if !matches!(input.tool.as_str(), "shrimp__execute_task" | "shrimp__get_task_detail" | "shrimp__update_task" | "shrimp__verify_task") {
         return;
     }
     let Some(id) = input.arguments.get("taskId").and_then(Value::as_str) else {
@@ -3934,7 +3934,11 @@ pub(crate) fn active_sessions(config: &Path, leases: &LeaseMap) -> Vec<Value> {
                     "session_id": session.id,
                     "title": session.title.as_deref().unwrap_or(&lease.project_name),
                     "project": lease.project_name,
-                    "repository": lease.canonical_repository.to_string_lossy(),
+                    "repository": lease.project_repository().to_string_lossy(),
+                    "workspace_id": lease.workspace.id,
+                    "workspace_root": lease.canonical_repository.to_string_lossy(),
+                    "branch": lease.workspace.branch,
+                    "turn_id": session.current_turn_id(),
                     "execution_environment": lease.runtime.execution_target(),
                     "execution_label": lease.runtime.execution_target().display_name(),
                     "client": context.get("client").cloned().unwrap_or(Value::Null),
@@ -3986,12 +3990,19 @@ pub(crate) fn active_sessions(config: &Path, leases: &LeaseMap) -> Vec<Value> {
                     .cmp(right["title"].as_str().unwrap_or_default())
             })
     });
-    let mut repositories = std::collections::BTreeSet::new();
-    projected.retain(|session| {
-        session["repository"]
-            .as_str()
-            .is_some_and(|repository| repositories.insert(repository.to_owned()))
-    });
+    let mut groups: Vec<Value> = Vec::new();
+    for session in projected {
+        let summary = json!({"session_id":session["session_id"],"turn_id":session["turn_id"],
+            "branch":session["branch"],"workspace_id":session["workspace_id"],"state":session["state"]});
+        if let Some(group) = groups.iter_mut().find(|group| group["repository"] == session["repository"]) {
+            group["active_turns"].as_array_mut().unwrap().push(summary);
+        } else {
+            let mut group = session;
+            group["active_turns"] = json!([summary]);
+            groups.push(group);
+        }
+    }
+    let projected = groups;
     projected
 }
 

@@ -22,6 +22,7 @@ export interface OwnerRepositoryHistorySnapshot {
 }
 
 export interface OwnerRepositoryHistoryOptions {
+  branch?: string;
   view?: 'conversations' | 'details' | 'prompt' | 'logs' | 'artifacts' | 'final_state';
   scope?: 'conversation' | 'repository';
   conversationId?: string;
@@ -59,6 +60,7 @@ export async function readRepositoryHistory(
   const values: Array<[string, string | number | undefined]> = [
     ['view', options.view],
     ['scope', options.scope],
+    ['branch', options.branch],
     ['conversation_id', options.conversationId],
     ['cursor', options.cursor],
     ['turn_id', options.turnId],

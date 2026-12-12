@@ -261,6 +261,31 @@ impl RepositoryHistory {
 
     /// The binding survives lease release and process restart. Host metadata is correlation,
     /// never authorization; the caller has already selected an authorized repository database.
+    pub(crate) fn bound_conversation(&self, host: Option<&str>, explicit: Option<&str>) -> Result<Option<String>> {
+        if let Some(host) = host {
+            let bound: Option<String> = self.connection()?.query_row(
+                "SELECT conversation_id FROM conversation_hosts WHERE host_key=?1", [host], |row| row.get(0)).optional()?;
+            if bound.is_some() { return Ok(bound); }
+        }
+        Ok(match explicit { Some(id) => self.conversation(id)?.map(|value| value.conversation_id), None => None })
+    }
+
+    pub(crate) fn record_conversation_branch(&self, conversation: &str, branch: Option<&str>) -> Result<()> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let bytes: Option<Vec<u8>> = transaction.query_row("SELECT metadata_json FROM conversations WHERE conversation_id=?1", [conversation], |row| row.get(0))?;
+        let mut metadata = decode_optional_json(bytes)?.unwrap_or_else(|| serde_json::json!({}));
+        metadata["workspace_branch"] = serde_json::json!(branch);
+        transaction.execute("UPDATE conversations SET metadata_json=?2 WHERE conversation_id=?1", params![conversation,serde_json::to_vec(&metadata)?])?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn unbind_host(&self, host: &str) -> Result<()> {
+        self.connection()?.execute("DELETE FROM conversation_hosts WHERE host_key=?1", [host])?;
+        Ok(())
+    }
+
     pub(crate) fn resolve_conversation(
         &self,
         host_key: Option<&str>,
@@ -1539,6 +1564,13 @@ impl RepositoryHistory {
         before: Option<&TurnPageCursor>,
         limit: usize,
     ) -> Result<(Vec<TurnRecord>, Option<TurnPageCursor>)> {
+        self.evidence_turn_page_for_branch(conversation_id, turn_id, view, before, limit, None)
+    }
+
+    pub(crate) fn evidence_turn_page_for_branch(
+        &self, conversation_id: Option<&str>, turn_id: Option<&str>, view: Option<&str>,
+        before: Option<&TurnPageCursor>, limit: usize, branch: Option<&str>,
+    ) -> Result<(Vec<TurnRecord>, Option<TurnPageCursor>)> {
         let query_limit = bounded_limit(limit)?
             .checked_add(1)
             .context("repository history page limit overflow")?;
@@ -1562,6 +1594,7 @@ impl RepositoryHistory {
                AND (?1 IS NULL OR started_at < ?1 OR (started_at = ?1 AND turn_id < ?2))
                AND (?4 IS NULL OR conversation_id = ?4)
                AND (?5 IS NULL OR turn_id = ?5)
+               AND (?7 IS NULL OR json_extract(CAST(metadata_json AS TEXT),'$.git_before.branch') = ?7)
              ORDER BY started_at DESC, turn_id DESC LIMIT ?3",
         )?;
         let mut turns = statement
@@ -1574,7 +1607,8 @@ impl RepositoryHistory {
                     query_limit,
                     conversation_id,
                     turn_id,
-                    view
+                    view,
+                    branch
                 ],
                 turn_record,
             )?

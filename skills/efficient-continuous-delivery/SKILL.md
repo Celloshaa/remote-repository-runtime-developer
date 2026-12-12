@@ -19,6 +19,8 @@ Use Developer's repository tools for source and safe Git synchronization. Use th
 
 Read the workflow inputs, push the intended ref, and verify the exact SHA. Run only invalidated hosted checks while iterating. Once source is frozen, run one full verification and one build for that SHA. Record successful jobs and the exact artifact ID and digest. The target updater downloads and deploys that artifact, promotes Runner and Worker/UI, and owns rollback. GitHub Actions does not SSH into production. After a timeout, inspect the run, artifact or target state before repeating any dispatch, deployment, promotion, rollback, or publication.
 
+Before every hosted dispatch, record in the existing repository Handoff verification: the exact property/risk invalidated by the diff, the source area that invalidated it, the cheapest trusted hosted scope, and previously green gates that remain valid and will not be rerun. After the gate, record the accepted source SHA, scope, run ID and result there. A localized failure fix invalidates only its affected property and downstream evidence. Do not create a second gate ledger.
+
 ## Default workflow
 
 1. Inspect current source, task authority, dirty work, acceptance criteria, existing evidence, dependencies, toolchain authority, and preserved state.

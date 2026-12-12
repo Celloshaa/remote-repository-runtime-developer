@@ -404,6 +404,7 @@ export function ConsolePanel(props: Props) {
                 <span class="sub">{opened().project} · {turns().filter(turn => turn.status === 'active').length} active Turns · all branches</span>
               </div>
               <div class="console-actions">
+                <form onSubmit={event => {event.preventDefault(); const data = new FormData(event.currentTarget); void props.store.filterRepositoryHistory(String(data.get("branch") ?? ""));}}><label>Branch <input name="branch" placeholder="All branches" value={state.historyBranch} aria-label="Filter history by branch" /></label><button type="submit" disabled={state.historyLoading}>Filter</button></form>
                 {pager()}
                 <details class="console-history-actions">
                   <summary>History actions</summary>

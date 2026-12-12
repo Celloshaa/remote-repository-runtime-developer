@@ -2278,6 +2278,7 @@ fn owner_history_route(
             return crate::native::owner_repository_log_item(runner, project, item_id);
         }
         let query = crate::native::OwnerRepositoryHistoryQuery {
+            branch: values.get("branch").cloned(),
             view: values.get("view").cloned(),
             scope: values.get("scope").cloned(),
             conversation_id: values.get("conversation_id").cloned(),
@@ -3596,9 +3597,16 @@ fn publish_owner_change(runner: &Runner, kind: OwnerChangeKind) {
 fn start_owner_observer(runner: Arc<Runner>, cancellation: CancellationToken) {
     tokio::spawn(async move {
         loop {
-            let kind = match wait_for_owner_change(&runner, &cancellation).await {
-                Ok(kind) => kind,
-                Err(_) => return,
+            let mut revisions = runner.owner_change_revision.subscribe();
+            let kind = tokio::select! {
+                _ = revisions.changed() => continue,
+                result = wait_for_owner_change(&runner, &cancellation) => match result { Ok(kind) => kind, Err(_) => return },
+                _ = crate::turn_resources::wait_for_idle_resources(&runner.leases) => {
+                    for error in crate::turn_resources::quiesce_idle_resources(&runner, std::time::Instant::now(), crate::turn_resources::IDLE_RESOURCE_GRACE).await {
+                        eprintln!("TURN_RESOURCE_CLEANUP_FAILED: {error}");
+                    }
+                    OwnerChangeKind::Job
+                }
             };
             publish_owner_change(&runner, kind);
         }

@@ -14,6 +14,10 @@ import type {
 } from '../types/contract';
 
 export interface OwnerActiveSession {
+  branch?: string;
+  workspace_id?: string;
+  workspace_root?: string;
+  active_turns?: Array<{session_id: string; turn_id?: string; branch?: string; workspace_id: string; state: string}>;
   session_id: string;
   title: string;
   project: string;

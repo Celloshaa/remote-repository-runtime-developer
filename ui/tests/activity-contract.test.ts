@@ -431,3 +431,14 @@ test('a reloaded older Turn hydrates from its exact deep link without guessing a
     }
   }
 });
+
+
+test('Unified history keeps newest ordering and applies an optional branch before paging', () => {
+  const merge = storeFunction('mergeRepositoryTurns', '  function repositoryOutputConsistent');
+  const turns = merge([{turn_id:'older', started_at:1}], [{turn_id:'newer', started_at:2}]);
+  assert.deepEqual(turns.map((turn: {turn_id: string}) => turn.turn_id), ['newer', 'older']);
+  const source = readFileSync('ui/src/app/store.ts', 'utf8');
+  assert.match(source, /branch: repositoryScope \? state.historyBranch/);
+  assert.match(source, /historyBranch: branch.trim\(\), historyRepository: null/);
+  assert.match(readFileSync('ui/src/api/history.ts', 'utf8'), /\['branch', options.branch\]/);
+});

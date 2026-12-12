@@ -90,7 +90,7 @@ function RepositoriesView(props: { store: AppStore }): JSX.Element {
           </div>
           <For each={state.activeSessions}>{session => {
             const path = () => state.projects?.find(project => project.name === session.project)?.working_dirs[0];
-            return <article class="rr-work-row"><Icon name="repositories" /><div><strong>{session.title || session.project}</strong><p>{session.project} · {session.execution_label}</p><Show when={session.next_action}><span>Next: {session.next_action}</span></Show></div>
+            return <article class="rr-work-row"><Icon name="repositories" /><div><strong>{session.project}</strong><p>{session.execution_label}</p><Show when={session.active_turns?.length}><p>{session.active_turns?.map(turn => `${turn.branch ?? "Repository"} · ${turn.state}`).join(" / ")}</p></Show><Show when={session.next_action}><span>Next: {session.next_action}</span></Show></div>
               <Badge tone={session.running ? 'warn' : 'neutral'}>{session.running ? 'Working' : session.deferred ? 'Background work' : 'Ready to continue'}</Badge>
               <Button disabled={!path()} onClick={() => props.store.navigate('console', path(), true, {session:session.session_id})}>Open console</Button>
             </article>;

@@ -21,8 +21,62 @@ pub(crate) async fn reconcile(config: &Path) -> Vec<String> {
     errors
 }
 
+// Resource inactivity, never a Turn timeout. Thirty minutes permits normal reasoning/owner
+// exchanges; only disposable, proven-owned resources are quiesced, and lazily reopen on use.
+pub(crate) const IDLE_RESOURCE_GRACE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+pub(crate) async fn wait_for_idle_resources(leases: &crate::lease::LeaseMap) {
+    let deadline = leases.live_leases().iter().filter_map(|lease| lease.execution.idle_deadline(IDLE_RESOURCE_GRACE)).min();
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+pub(crate) async fn quiesce_idle_resources(runner: &crate::server::Runner, now: Instant, grace: std::time::Duration) -> Vec<String> {
+    let mut errors = Vec::new();
+    for lease in runner.leases.live_leases() {
+        let Some(_transition) = lease.execution.begin_idle_quiescence(now, grace) else { continue; };
+        // Durable downstream tasks may still need their provider connection.
+        match crate::task_bridge::pending_awareness(&runner.config_dir, &lease.canonical_repository) {
+            Ok(tasks) if tasks.iter().any(|task| !task.task.status().is_terminal()) => continue,
+            Err(error) => { errors.push(format!("Provider task ownership: {error:#}")); continue; },
+            _ => {}
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let sessions = lease.sessions.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect::<Vec<_>>();
+            for session in sessions {
+                if let Some(turn) = session.current_turn_id() {
+                    if let Err(error) = crate::linux_browser::close_turn_targets(&runner.config_dir, &lease.canonical_repository, &session.id, &turn).await {
+                        errors.push(format!("Idle Browser cleanup: {error:#}"));
+                    }
+                }
+            }
+        }
+        // Only temporary static-view jobs are disposable; arbitrary managed apps/jobs survive.
+        match crate::host_job::running_jobs(&runner.config_dir, &lease.canonical_repository) {
+            Ok(jobs) => for job in jobs {
+                if job.command.starts_with(crate::host_job::STATIC_VIEW_COMMAND_PREFIX) {
+                    if let Ok(Some(owner)) = crate::host_job::correlation(&runner.config_dir, &lease.canonical_repository, &job.job_id) {
+                        if owner.turn_scoped {
+                            if let Err(error) = crate::host_job::request_stop(&runner.config_dir, &lease.canonical_repository, &job.job_id) {
+                                errors.push(format!("Idle static Preview cleanup: {error:#}"));
+                            }
+                        }
+                    }
+                }
+            },
+            Err(error) => errors.push(format!("Idle Preview ownership: {error:#}")),
+        }
+        lease.runtime.close().await;
+        lease.activity.changed.notify_waiters();
+    }
+    errors
+}
+
 #[cfg(target_os = "linux")]
-pub(crate) fn snapshot(config: &Path, cleanup_errors: Vec<String>) -> Value {
+pub(crate) async fn snapshot(config: &Path, leases: &crate::lease::LeaseMap, cleanup_errors: Vec<String>) -> Value {
     type Samples = HashMap<u32, (u64, u64)>; // start ticks, CPU ticks; PID reuse is not a sample.
     static PREVIOUS: OnceLock<Mutex<Option<(Instant, Samples)>>> = OnceLock::new();
     let mut owner = HashMap::new();
@@ -37,6 +91,15 @@ pub(crate) fn snapshot(config: &Path, cleanup_errors: Vec<String>) -> Value {
                     }
                 }
             }
+        }
+    }
+    for lease in leases.live_leases() {
+        let session = lease.current_session.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let turn = session.as_ref().and_then(|id| lease.sessions.lock().unwrap_or_else(|e| e.into_inner()).get(id).and_then(|session| session.current_turn_id()));
+        for (pid, provider) in lease.runtime.provider_processes().await {
+            owner.insert(pid, json!({"kind":"provider_child", "provider":provider, "lease_id":crate::activity::hash(lease.token().as_bytes()),
+                "project":lease.project_name, "repository":lease.project_repository(), "workspace_id":lease.workspace.id,
+                "branch":lease.workspace.branch, "conversation":session, "turn":turn}));
         }
     }
     // SAFETY: sysconf has no pointer arguments and does not mutate process state.
@@ -84,7 +147,7 @@ fn process_fields(stat: &str) -> Option<(&str, Vec<&str>)> {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn snapshot(_config: &Path, cleanup_errors: Vec<String>) -> Value {
+pub(crate) async fn snapshot(_config: &Path, _leases: &crate::lease::LeaseMap, cleanup_errors: Vec<String>) -> Value {
     json!({"processes":[],"availability":"Process telemetry is currently Linux-only","cleanup_errors":cleanup_errors})
 }
 

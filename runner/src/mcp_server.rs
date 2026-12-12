@@ -424,7 +424,8 @@ impl ServerHandler for DeveloperServer {
                 Self::prepend_live_guidance(&mut result, guidance, correlation_value.as_ref());
             }
             let cleanup_errors = crate::turn_resources::reconcile(&self.runner.config_dir).await;
-            let resources = crate::turn_resources::snapshot(&self.runner.config_dir, cleanup_errors);
+            crate::server::notify_repository_outputs(&self.runner);
+            let resources = crate::turn_resources::snapshot(&self.runner.config_dir, &self.runner.leases, cleanup_errors).await;
             let mut rows = vec!["Resources: PID | process | RSS MiB | CPU% (one core) | service; ? = no prior sample".to_owned()];
             if let Some(processes) = resources["processes"].as_array() {
                 for process in processes {
@@ -455,7 +456,7 @@ impl ServerHandler for DeveloperServer {
             .clone();
         let error_resources = if result.is_err() {
             let errors = crate::turn_resources::reconcile(&self.runner.config_dir).await;
-            Some(crate::turn_resources::snapshot(&self.runner.config_dir, errors))
+            Some(crate::turn_resources::snapshot(&self.runner.config_dir, &self.runner.leases, errors).await)
         } else { None };
         result.map_err(|mut error| {
             if let Some(resources) = error_resources {

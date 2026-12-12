@@ -10,14 +10,14 @@ Current release version: read `release.toml`; historical release labels are evid
 Before implementation, review, debugging, build, packaging, installation, deployment or architecture change, read:
 
 1. explicit owner-approved behavior in the current task/conversation;
-2. `HANDOFF.md` — the single repository-local active execution/state handoff for the current phased work;
+2. repository Handoff — the current continuity and verification authority;
 3. live Shrimp — sole task-state authority for the active phase;
 4. `CONTRACT.json` — wire schemas, tool order, errors and observable MCP semantics;
 5. `LIFECYCLE.md`, `ARCHITECTURE.md`, and `ARCHITECTURE_GOVERNANCE.md` — durable lifecycle/architecture doctrine;
-6. `VERIFICATION.md` and `EVIDENCE.md` — gates and observed evidence;
+6. `VERIFICATION.md` — gate definitions; repository Handoff verification and Activity — observed evidence;
 7. authoritative version-matched provider/platform documentation when an external contract matters.
 
-`ARCHITECTURE_PURIFICATION_PROMPT.md` is a historical/specialized review prompt only and is not normal execution authority. Old handoffs, old start prompts, old manual plans, tests, generated output, snapshots and comments are evidence only and never override the authorities above. The active source checkout/path/branch is recorded in `HANDOFF.md`; do not infer source authority from an older WSL path or another dirty checkout.
+`ARCHITECTURE_PURIFICATION_PROMPT.md` is a historical/specialized review prompt only and is not normal execution authority. Old handoffs, old start prompts, old manual plans, tests, generated output, snapshots and comments are evidence only and never override the authorities above. The active source checkout/path/branch is recorded in repository Handoff; do not infer source authority from an older WSL path or another dirty checkout.
 
 ## Runtime instruction surfaces
 

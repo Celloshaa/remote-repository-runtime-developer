@@ -112,6 +112,10 @@ impl CoreRuntime {
         self.runtime.owner_skill_identities()
     }
 
+    pub(crate) async fn provider_processes(&self) -> Vec<(u32, String)> {
+        self.runtime.provider_processes().await
+    }
+
     pub async fn close(&self) {
         self.runtime.close().await;
     }
