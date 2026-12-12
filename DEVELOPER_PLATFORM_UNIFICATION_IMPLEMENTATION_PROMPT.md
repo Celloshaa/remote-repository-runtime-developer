@@ -1,0 +1,401 @@
+# Developer Platform Unification — Implementation Prompt
+
+You are the programmer responsible for Developer itself. This is a source-backed repair request for the Developer platform, not for any product repository that uses Developer.
+
+## Mission
+
+Make Developer coherent around one logical Repository/Project authority without adding another history store, task store, evidence ledger, branch registry, CI orchestrator, cleanup daemon, or provider pool.
+
+The owner wants the smallest possible repair that makes the current architecture consistent and predictable across every repository using Developer.
+
+**Exact minimum scope: four workstreams. Do not expand this into additional top-level subsystems unless you can prove from current source that one of these four cannot satisfy the requirement.**
+
+Before editing, onboard against the current HEAD and revalidate every source claim below. The evidence was gathered on Developer 2.5.21 / main around commit `00f805a8d322`; line numbers may move, but the functions and invariants must be checked again.
+
+Work on the branch you are explicitly assigned. **Do not create or switch to another branch unless the owner explicitly instructs you to do so.** Do not auto-name branches. Do not perform implicit merge/rebase/reset/stash/integration.
+
+Use live Shrimp as the semantic task authority. Preserve the existing efficient-delivery model: targeted hosted verification during iteration, then one final full verify, one build, promote the exact built artifact, one live acceptance, and release the same accepted artifact.
+
+## Owner model — non-negotiable
+
+Repository is the absolute center of work and history.
+
+- One registered Project/Repository appears once in owner Active work, even if several branch Workspaces and models are active concurrently.
+- Repository history is **one unified all-branch Turn history**.
+- The default repository Turn list is newest-first across every validated Workspace/branch and every Conversation.
+- Every Turn carries branch identity as metadata.
+- Branch is an **optional filter**, not a separate history silo.
+- “last 10 Turns for repository X” means the newest 10 across all branches.
+- “last 10 Turns for branch Y” means filter the same unified repository authority by branch **before pagination**, then return the newest 10 matching Turns.
+- Opening one Turn must still route actions/logs/Guidance/delete/close to the exact Workspace that owns it.
+- A model assigned to a branch stays assigned to that branch. It must not create/switch/reassign branches unless the owner explicitly authorized that branch change.
+- Multiple branch Workspaces are implementation isolation beneath one logical repository, not multiple repositories in owner UI.
+
+This is intentionally closer to “one repository with linked worktrees/branches” than “one repository card per worktree”. Git itself defines linked worktrees as multiple working trees attached to one repository: https://git-scm.com/docs/git-worktree
+
+---
+
+# Verified current-state evidence
+
+## A. Active Boards duplicates are caused by physical Workspace identity leaking into logical Repository identity
+
+Current owner UI:
+
+- `ui/src/api/projects.ts` defines flat `OwnerActiveSession` records with project/repository/session identity but no first-class branch/workspace identity.
+- `ui/src/pages/ManagePage.tsx` tells the owner Developer shows at most one active context per repository, but renders every active-session element.
+- `runner/src/server.rs` injects `activity::active_sessions(...)` directly into the owner projects response.
+
+Current backend:
+
+- `runner/src/activity.rs::active_sessions` iterates live leases/sessions and ultimately deduplicates by the emitted `repository` string.
+- That `repository` comes from `lease.canonical_repository`.
+- `runner/src/lease.rs::Lease::new_with_activity` sets `canonical_repository = workspace.root`.
+- Branch Workspaces have different linked-worktree roots.
+- Therefore one logical Project with N branch Workspaces can appear as N different “repositories” in Active work.
+
+The same Lease already has a first-class `Workspace`, and `Lease::project_repository()` already exposes logical project repository identity.
+
+`runner/src/workspace.rs::Workspace` already contains the identities needed to fix this without a new store:
+- `id`
+- `root`
+- `branch`
+- `project_repository`
+- `project`
+- `source_identity`
+
+## B. Project-wide all-branch Turn history already exists and must be preserved
+
+Do **not** build another branch history registry/database.
+
+Relevant delivered history:
+- `68fa81c` — same-Project branch Workspaces / Developer 2.5.18
+- `897f7d5` — “expose Project branch Turns and route owner actions to their Workspaces”
+- `97d1a2f` / later 2.5.20 release
+- current 2.5.21 contains the implementation.
+
+Current source:
+- `runner/src/native.rs::owner_project_turn_page` walks `workspace::project_roots(...)`, reads each Workspace RepositoryHistory, merges Turn headers project-wide, and annotates `metadata.git_branch`.
+- `owner_history_repository(...)` resolves a selected Conversation/Turn back to the exact Workspace and rejects ambiguous identities.
+- `ui/src/features/activity/ConsolePanel.tsx` already says “all branches” and shows a branch badge for `metadata.git_branch`.
+
+Direct model-facing acceptance was tested:
+- `query_history(scope=repository, limit=10)` returned Turn headers across multiple Conversations in the repository with prompt previews and log counts.
+- selecting a prior Turn using its `conversation_id + turn_id` returned the full original user prompt and real Turn logs.
+
+Missing capability:
+- `ui/src/api/history.ts::OwnerRepositoryHistoryOptions` has no `branch`.
+- `readRepositoryHistory` sends view/scope/conversation/cursors/tool/kind/status/limit but no branch.
+- model-facing `query_history` has no branch input either.
+
+So the repair is: preserve one repository history authority, add branch metadata/filtering and better owner projection. Do not split history by branch.
+
+## C. Branch Workspace safety exists, but cross-Turn branch assignment is not runtime-sticky
+
+Current `open_repository` contract already supports:
+- optional `branch`
+- `base_ref` for missing branch creation
+- stable exclusive linked-worktree Workspaces
+- `take_over` for explicit ownership transfer.
+
+Current runtime correctly fails closed on branch drift **inside one Workspace/lease**.
+
+But current `runner/src/native.rs` open flow chooses/materializes the Workspace from caller `input.branch` first and only then resolves the Conversation inside `repository_history_for_repository(workspace.root)`.
+
+Therefore a later Turn/model can request another branch and land in another Workspace/Conversation. The system instructions discourage this, but the Project does not enforce a prior branch assignment before workspace choice.
+
+Do not overload `take_over`; takeover is lease ownership, not branch reassignment.
+
+## D. Canonical task authority can be left stale after delivered work
+
+During this audit Shrimp showed exactly one stale in-progress task:
+`e1d9556e-1e62-4b2f-8ca9-095ac1d884c1 — Fix Turn idempotency and ship Developer 2.5.14`.
+
+Source/host evidence showed it was already completed:
+- commit `2a8a263 Fix Turn idempotency for Developer 2.5.14`
+- current regression still present
+- required `.developer/PROJECT_POLICY.md` cleanup policy present
+- forbidden host housekeeping files absent
+- later releases through 2.5.21 include that implementation.
+
+The task was formally reconciled during this audit; Shrimp is now 0 pending / 0 in_progress / 10 completed.
+
+Do **not** solve this by auto-completing Shrimp tasks from Git. Shrimp remains semantic authority. Fix the terminal workflow so a successful task-tracked Turn/release cannot silently leave the known current task in-progress.
+
+## E. Handoff already provides the reusable verification authority
+
+Do not add a new “gate ledger”.
+
+Current Activity/Handoff already has:
+- repository singleton Handoff
+- `handoff_delta.verification[]`
+- a Verification journal kind
+- Turn-scoped evidence/logs
+- GitHub Actions run/job/artifact identities available through existing provider tooling.
+
+Use this existing authority for accepted verification evidence/invalidation notes.
+
+## F. `EVIDENCE.md` is obsolete but stale references remain
+
+`EVIDENCE.md` was intentionally deleted in commit:
+`73abe2a Remove obsolete EVIDENCE.md`
+
+Current source still has stale references:
+- `AGENT_ENTRYPOINT.md`
+- `README.md`
+- `xtask/src/gates.rs::verify_engineering_evidence` reads root `EVIDENCE.md`
+- `xtask/src/main.rs::check()` calls that gate.
+
+Current `.github/workflows/developer-delivery.yml` does not call `xtask check`; it uses `xtask sync` plus explicit hosted gates. So this is dormant authority/dead-gate debt, not a reason to restore a large mutable EVIDENCE file.
+
+If `cargo xtask engineering-review <evidence.json>` remains useful as an explicit validator, it may remain. The obsolete implicit root-file authority must not.
+
+## G. Resource observability is centralized; provider ownership attribution is missing
+
+Current:
+- `runner/src/mcp_server.rs` reconciles resources and attaches a process snapshot after tool results.
+- `runner/src/turn_resources.rs` captures PID/name/RSS/CPU/service and reconciles managed jobs/browser targets.
+- `runner/src/runtime.rs` lazily creates child providers, single-flights provider creation within a Runtime, and `Runtime::close` closes/reaps children with regression tests.
+
+Therefore do **not** add a second monitor daemon, periodic cleanup timer, provider pool, or generic process killer.
+
+Observed gap:
+- process owner correlation is strong for managed jobs, but child MCP/provider processes are not clearly attributed in the resource snapshot to provider + lease + Workspace + Project + branch + Turn.
+- several concurrent `github-mcp-serv`, `octofs`, `MainThread`, browser processes can therefore be seen, but the owner cannot distinguish intentional per-lease children from an orphan from the snapshot alone.
+
+Extend the existing ownership/reconcile authority.
+
+## H. Delivery architecture is already strong; do not build another CI orchestrator
+
+Current mandatory `skills/efficient-continuous-delivery/SKILL.md` already requires:
+inspect/edit → cheap sanitation → smallest invalidated hosted gate → failure-localized rerun → freeze exact SHA → one full hosted verify → one build → deploy/promote same artifact → one live acceptance → release same accepted artifact.
+
+`.github/workflows/developer-delivery.yml` already supports:
+- exact `source_sha`
+- `mode=verify|build|release`
+- focused verify scopes
+- focused Runner test filter
+- build requiring accepted full-verify evidence
+- exact artifact ID/digest/build-run release identity.
+
+This matches current delivery practice and supply-chain provenance principles. SLSA describes build provenance as verifiable information tying outputs to source/build process: https://slsa.dev/spec/v1.2/build-provenance
+
+DORA emphasizes fast feedback, reliable automated tests, smaller batches, continuous integration, deployment automation, and comprehensive observability:
+- https://dora.dev/capabilities/continuous-delivery/
+- https://dora.dev/capabilities/working-in-small-batches/
+
+Do not add a generic stack-specific compiler/preflight engine to Developer. Product repositories must expose their own cheap targeted hosted scopes. Developer’s job is to make evidence/invalidation use explicit and observable through existing Handoff/Actions authorities.
+
+---
+
+# Exact minimum implementation: FOUR workstreams
+
+## Workstream 1 — Make Repository the single owner/UI/history center
+
+Repair logical identity and presentation using existing Project/Workspace/history authorities.
+
+Requirements:
+
+1. Active work/home:
+   - exactly one active card/row per logical Project/Repository;
+   - never one row per linked-worktree root;
+   - use stable Project/logical repository identity, not `canonical_repository/workspace.root`, for grouping;
+   - show compact active Turn/branch summary under that one repository entry.
+
+2. Activity/session projection:
+   - expose enough existing identity to diagnose/rout work: logical project repository, Workspace id, branch, physical workspace root only as technical detail;
+   - do not redefine `canonical_repository` globally if compatibility consumers still need the physical root.
+
+3. Repository Console/history:
+   - default is unified newest-first Turn history across all validated Project Workspaces/branches/Conversations;
+   - preserve exact Workspace routing for selected Turn actions;
+   - every Turn exposes branch metadata;
+   - no duplicate Turn when aggregating roots.
+
+4. Add optional first-class `branch` filtering over the same unified history authority:
+   - owner `/history` API/query parsing;
+   - native project Turn aggregation;
+   - generated/public contract where applicable;
+   - model-facing `query_history`;
+   - `ui/src/api/history.ts::OwnerRepositoryHistoryOptions`;
+   - Console filter UI.
+   - filtering happens **before limit/pagination**, so “last 10 branch X” means the actual newest 10 for that branch.
+
+5. Preserve repository-wide default:
+   - no branch filter = all branches;
+   - branch filter must never become an implicit branch-specific history silo.
+
+Acceptance examples:
+- Project with branches A/B/C and 12 Turns shows one Active work repository entry.
+- Repository history limit=10 returns newest 10 across A/B/C.
+- branch=B, limit=10 returns newest 10 B Turns.
+- selected B Turn logs/Guidance/close/delete route to B Workspace.
+- model `query_history` supports both repository-wide and branch-filtered retrieval.
+- historical full `user_prompt` and logs still hydrate with Conversation + Turn identity.
+
+## Workstream 2 — Enforce sticky branch assignment and explicit owner-authorized branch change
+
+Use existing Project Workspace histories; do not add a parallel branch registry if existing histories can determine the assignment.
+
+Before selecting/materializing a requested Workspace:
+1. search validated Project Workspace histories for the current trusted host Conversation / explicit Developer conversation identity;
+2. if exactly one prior Workspace/branch owns that Conversation, treat it as the existing assignment;
+3. omitted `branch` resumes that assigned branch;
+4. requesting a different branch is rejected unless **one explicit owner-authorized branch-change input** is present;
+5. creating a missing branch with `base_ref` also requires that explicit owner authorization;
+6. multiple conflicting matches fail closed rather than guess;
+7. `take_over` remains only live-lease ownership transfer and must not authorize branch reassignment;
+8. no automatic branch naming or implicit fetch/integration.
+
+Choose the smallest clear contract field for branch change/create authorization. Do not invent multiple overlapping booleans. The field description must say the calling model may set it only when the current owner request explicitly authorizes creating/switching/reassigning the branch.
+
+Update CONTRACT/generated types/model instructions/tests so this is runtime behavior, not only prose.
+
+Acceptance:
+- continuing chat on branch A + no branch input → A;
+- continuing chat assigned A + branch B without owner authorization → explicit error, no Workspace creation/switch;
+- same with owner-authorized branch change → B only after validation;
+- missing B + base_ref but no authorization → reject;
+- owner-authorized creation + valid Git rules/base_ref → create deterministic linked worktree;
+- branch drift inside Workspace remains fail-closed.
+
+## Workstream 3 — Make semantic/delivery authorities close cleanly; remove obsolete evidence authority
+
+Keep exactly these authorities:
+- Shrimp = semantic task status/dependencies;
+- repository Handoff = evolving continuity + verification/invalidation evidence;
+- Activity Turn history = prompts/logs/actions/final state;
+- Git/GitHub Actions = source/run/artifact identity;
+- VERIFICATION.md = durable gate definitions.
+
+Required repair:
+
+1. Terminal task reconciliation:
+   - if the active work has a known/captured Shrimp task and a model tries to finalize as successful while it is still in-progress, surface a fail-closed reconciliation requirement or equivalent strong terminal guard;
+   - model must update/verify the semantic task explicitly;
+   - never infer “completed” merely from a Git commit;
+   - do not make Shrimp mandatory for repositories that do not configure/use it.
+
+2. Efficient-delivery evidence:
+   - strengthen the existing mandatory delivery skill/instructions, not a new tool, so before hosted dispatch the model records the invalidated scope/property and the cheapest trusted gate;
+   - after a gate, record accepted source SHA + scope/run/result in existing Handoff `verification`;
+   - reuse green evidence until a relevant source change invalidates it;
+   - final full/build/deploy/release identities remain GitHub Actions/artifact truth.
+
+3. Retire stale `EVIDENCE.md` authority:
+   - remove obsolete docs that call it a repository authority;
+   - remove/replace the implicit `verify_engineering_evidence(root)` root-file gate from `xtask check`;
+   - keep explicit `engineering-review <evidence.json>` only if it has a live intentional use;
+   - **do not restore EVIDENCE.md** and do not create a replacement mutable ledger.
+
+4. Add regression(s) that would have caught the stale 2.5.14 Shrimp state at terminal success without auto-completing it.
+
+Acceptance:
+- no stale root EVIDENCE.md references remain;
+- successful task-tracked terminal flow cannot silently leave the known current Shrimp task in-progress;
+- no Git→Shrimp automatic completion inference;
+- Handoff verification is the only Developer continuity record for gate evidence;
+- hosted delivery remains the existing exact-SHA/exact-artifact workflow.
+
+## Workstream 4 — Attribute resources to their real Developer owner; do not add another lifecycle
+
+Extend existing `turn_resources` / Runtime ownership.
+
+Required fields for Developer-owned provider/job processes where available:
+- PID
+- process
+- RSS / CPU
+- service/cgroup
+- ownership kind (managed job, provider child, browser target/service, product service where applicable)
+- provider name
+- lease
+- logical Project/Repository
+- Workspace id
+- branch
+- Conversation/Turn when available.
+
+Requirements:
+1. register child-provider process ownership at creation using existing Runtime/ChildProvider lifecycle;
+2. remove/reconcile ownership at provider/Runtime close;
+3. snapshot output must make intentional concurrent providers distinguishable from orphaned processes;
+4. add compact aggregate counts/RSS by logical Project + branch + provider where useful;
+5. orphan detection must use existing lifecycle facts, not arbitrary TTLs/sleeps/timers;
+6. never kill unrelated system processes or persistent product services;
+7. preserve the Developer-owned persistent browser profile/service and its existing target reconciliation semantics unless a demonstrated browser defect requires change.
+
+Acceptance:
+- two active branch leases can legitimately show two provider children with distinct lease/branch ownership;
+- after one lease closes, no provider process remains attributed to that closed lease;
+- global/persistent service ownership is clearly different from Turn-owned children;
+- resource table/metadata is sufficient to answer “is this duplicate process expected or orphaned?” without shell forensics.
+
+OpenTelemetry’s process-metrics conventions are useful naming/measurement guidance, but do not add OpenTelemetry as a dependency merely for this repair:
+https://opentelemetry.io/docs/specs/semconv/system/process-metrics/
+
+---
+
+# Non-goals / architecture guardrails
+
+Do not:
+- create another repository/branch/history database or registry;
+- create a separate history authority per branch;
+- make branch selection mandatory to view repository Turns;
+- add automatic branch naming/switch/merge/rebase/reset/stash;
+- overload `take_over` as branch reassignment;
+- create another task store or infer Shrimp completion from Git;
+- restore the deleted 1190-line `EVIDENCE.md` or create a replacement gate ledger;
+- add a second CI/delivery orchestrator;
+- add a generic compiler for arbitrary product stacks;
+- add daemon/timer/poller-based cleanup;
+- rewrite provider lifecycle/pooling without measured evidence of a leak;
+- hard-code any product-specific repository conventions into Developer;
+- change unrelated product repositories as part of this implementation.
+
+If a proposed design requires a fifth top-level subsystem, stop and prove why the existing Project, Workspace, RepositoryHistory, Handoff, Shrimp, Runtime, turn_resources, GitHub Actions, and Git rules authorities cannot satisfy it.
+
+---
+
+# Verification and release plan
+
+Use Developer’s existing delivery model.
+
+During implementation:
+- source inspection and cheap non-executable sanitation locally;
+- smallest relevant hosted verification scope after each coherent batch;
+- failure-localized rerun only;
+- no repeated full verify/build during iteration.
+
+Focused regression coverage must include:
+1. Active work one logical repository across multiple branch Workspaces.
+2. Unified repository Turn ordering/pagination across branches.
+3. branch filter applied before limit/cursor pagination.
+4. `query_history` repository-wide vs branch-filtered behavior.
+5. exact historical prompt/log hydration remains intact.
+6. exact Workspace routing for branch Turn actions.
+7. branch-sticky reopen and owner-authorized branch change/create cases.
+8. terminal Shrimp reconciliation without Git inference.
+9. obsolete EVIDENCE root-file gate/references removed.
+10. provider resource ownership/close/orphan attribution.
+
+Final delivery:
+1. freeze final release/version metadata;
+2. publish exact candidate SHA;
+3. exactly one full hosted verify;
+4. exactly one build on that same SHA;
+5. deploy/promote that exact artifact;
+6. one live owner acceptance pass covering all four workstreams;
+7. release the same accepted artifact.
+
+Do not claim completion from tests alone. Verify the actual deployed owner UI, model-facing history query, branch enforcement, task reconciliation, and resource ownership behavior.
+
+## Required final report to owner
+
+Return:
+- exact final SHA/version;
+- exact hosted targeted/full/build run IDs;
+- exact artifact ID/digest deployed/released;
+- before/after Active work cardinality for a multi-branch Project;
+- repository-wide and branch-filtered history acceptance evidence;
+- branch-stickiness rejection/authorized-change evidence;
+- Shrimp terminal reconciliation evidence;
+- resource ownership before/after lease close;
+- confirmation that no new history/task/evidence/resource/delivery subsystem was added.
