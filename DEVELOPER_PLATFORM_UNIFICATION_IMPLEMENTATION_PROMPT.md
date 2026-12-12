@@ -371,6 +371,80 @@ If a proposed design requires a fifth top-level subsystem, stop and prove why th
 
 ---
 
+# Operational proof — prove the workflow is simpler in real use
+
+Tests and architecture review are not enough. Accept the candidate only if real use shows **no added normal-path owner/model friction**.
+
+Do not add a telemetry store, benchmark service, feature-flag system, or permanent experiment framework. Use existing Activity/Turn history, Handoff verification, GitHub Actions runs, owner UI, resource snapshots, and updater rollback.
+
+## Baseline and comparison
+
+Before behavior changes, capture one baseline example for each affected path from current real history/runtime:
+1. repository home/history;
+2. continuing work on an existing branch and an explicit branch change;
+3. task finalization with no Shrimp task and with a real unresolved task;
+4. one representative targeted-verify/fix/final-build delivery path;
+5. provider ownership before and after lease close.
+
+For each path record only:
+- owner/model actions that were actually required;
+- avoidable Developer-caused recovery: extra prompts, ambiguity, forced reopen, retry loops, redundant green-gate reruns, stale task state, or unexplained closed-lease processes;
+- exact Turn/run/resource evidence.
+
+Do **not** use raw tool-call count or wall-clock time across unrelated tasks as an optimization score; task complexity varies too much.
+
+## Hard friction budget
+
+The candidate fails if a normal path gains a required step.
+
+Normal behavior must stay automatic:
+- existing repository Conversation resumes its assigned branch without a new branch input or owner question;
+- repository history shows all branches without requiring a branch choice; branch filter stays optional;
+- no-Shrimp repositories and already-reconciled tasks finalize without new ceremony;
+- delivery evidence/invalidation bookkeeping stays internal to model/Handoff and does not ask the owner to manage it;
+- still-valid green hosted evidence is reused;
+- resource ownership attribution is automatic.
+
+Extra explicit control is allowed only for an exceptional state change such as branch create/change or existing takeover semantics.
+
+## Black-box acceptance
+
+After focused hosted tests, use one **fresh model Conversation** that has not been taught the implementation. Give it normal repository instructions only.
+
+It must prove these five paths without confusion:
+1. one multi-branch Project appears once and repository history is complete by default; optional branch filtering returns the correct subset;
+2. existing-branch continuation is automatic; unauthorized branch change fails once with no side effect; explicit owner-authorized change/create succeeds;
+3. normal finalization adds no step, while a genuinely unresolved tracked task gets one actionable reconciliation guard;
+4. a representative code fix uses only the invalidated hosted gate during iteration, then one final full verify and one build;
+5. two branch leases have attributable provider children and closing one lease leaves no unexplained ownership for it.
+
+For each path compare baseline vs candidate. Candidate must be at least as correct, require no more normal-path owner/model actions, and add no new recovery loop.
+
+## Bounded live dogfood and rollback
+
+Do not build canary infrastructure for this repair. Use an existing isolated acceptance environment if one already exists; otherwise use the existing updater/rollback path for one bounded live dogfood on Developer plus a disposable/non-critical fixture Project. **Do not use Vitreum as the first experimental subject.** Run one candidate at a time.
+
+Rollback/reject immediately on any of:
+- new mandatory normal-path input/decision;
+- wrong branch resume or unintended branch mutation;
+- incomplete default repository history;
+- new Developer-caused guidance/retry loop;
+- redundant broad hosted checks;
+- irrelevant/completed task blocked by reconciliation;
+- unexplained provider ownership after lease close;
+- a new parallel authority/store required to make the design work.
+
+Google SRE’s canary principle applies: use the simplest representative real-world check, one bounded candidate at a time, and preserve rollback:
+https://sre.google/workbook/canarying-releases/
+
+## Ship rule
+
+Do not ship because the code matches this prompt. Ship only when focused correctness tests, the fresh-model black-box pass, paired before/after evidence, and bounded live dogfood all show no added normal-path friction.
+
+If evidence is mixed, **remove or narrow the ambiguous behavior instead of adding more policy**. If a simpler implementation preserves the same observable invariants with fewer decision points, prefer it.
+
+---
+
 # Verification and release plan
 
 Use Developer’s existing delivery model.
@@ -415,4 +489,7 @@ Return:
 - branch-stickiness rejection/authorized-change evidence;
 - Shrimp terminal reconciliation evidence;
 - resource ownership before/after lease close;
+- paired baseline vs candidate evidence for the five operational paths, including whether owner/model required actions increased, decreased, or stayed equal;
+- fresh-model black-box acceptance result showing whether any unnecessary question, ambiguity, retry loop, or recovery step appeared;
+- bounded dogfood result and whether rollback criteria were triggered;
 - confirmation that no new history/task/evidence/resource/delivery subsystem was added.
