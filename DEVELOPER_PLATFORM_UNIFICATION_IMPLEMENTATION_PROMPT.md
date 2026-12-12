@@ -275,11 +275,28 @@ Required repair:
    - never infer “completed” merely from a Git commit;
    - do not make Shrimp mandatory for repositories that do not configure/use it.
 
-2. Efficient-delivery evidence:
-   - strengthen the existing mandatory delivery skill/instructions, not a new tool, so before hosted dispatch the model records the invalidated scope/property and the cheapest trusted gate;
+2. Efficient-delivery evidence and test/development flow:
+   - treat this as a first-class acceptance requirement, not documentation cleanup;
+   - strengthen the existing mandatory delivery skill/instructions, not a new tool, so **before every hosted dispatch** the model records:
+     - the exact property/risk invalidated by the current diff;
+     - which source area invalidated it;
+     - the cheapest trusted hosted scope that proves that property;
+     - which previously green gates remain valid and therefore must not be rerun;
    - after a gate, record accepted source SHA + scope/run/result in existing Handoff `verification`;
    - reuse green evidence until a relevant source change invalidates it;
-   - final full/build/deploy/release identities remain GitHub Actions/artifact truth.
+   - after a failed gate and a localized fix, rerun only the failed/invalidated property unless the fix crossed another gate boundary;
+   - do not run a full verify during normal iteration when a focused trusted gate exists;
+   - after the source is frozen, run exactly one final full verify, one build, deploy/promote that exact artifact, one live acceptance, and release that same accepted artifact;
+   - final full/build/deploy/release identities remain GitHub Actions/artifact truth;
+   - add regression/contract coverage for the delivery skill/instructions so this invalidation/evidence-reuse sequence cannot silently regress into repeated broad checks.
+
+   Measurable acceptance for one representative multi-file change:
+   - the Handoff shows the invalidation decision before the first hosted dispatch;
+   - targeted gate run count is explainable from source changes;
+   - no already-green unrelated gate is rerun;
+   - a failure-localized fix causes only the necessary rerun;
+   - there is exactly one final full verify after freeze;
+   - there is exactly one canonical build artifact and the accepted deployment/release uses that exact artifact identity.
 
 3. Retire stale `EVIDENCE.md` authority:
    - remove obsolete docs that call it a repository authority;
