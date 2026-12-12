@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 83e3688340551a27bce70902a765ec90fd101b7acbb77b4123ba01c2e6336dc9
+// sha256: 78234b1160e98abf921280ac5df6fe58037f8dc9038651dce99944d72442f023
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "83e3688340551a27bce70902a765ec90fd101b7acbb77b4123ba01c2e6336dc9";
+export const CONTRACT_SHA256 = "78234b1160e98abf921280ac5df6fe58037f8dc9038651dce99944d72442f023";
 export const RELEASE_VERSION = "2.5.24";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
@@ -71,7 +71,7 @@ export const DEVELOPER_CAPABILITY_TAXONOMY = [
   },
   {
     "access": "Open a repository/workspace, discover chrome-devtools, then use only the Developer-provided page-level Chrome MCP tools. new_page exposes only optional proxy:boolean for network selection. On Linux, omit proxy to use the persistent authenticated profile with Chrome's native network settings; proxy=false requests an isolated direct session. On non-Linux Runners, omit proxy or set true for the Runner-configured canonical proxy, and set false only when the owner explicitly requests a direct page. Browser executable/profile/CDP paths and all proxy URL/server/PAC/auth/environment/Chrome configuration are private Runner state and must never be constructed or supplied by the model.",
-    "description": "Browse in the user's Google Chrome, where their Google account is already signed in. The existing profile, cookies and sign-in sessions are preserved across Browser restarts. Supports normal browsing, screenshots, DOM, network and performance inspection. On Linux this profile connects directly by default; on non-Linux Runners the normal page path uses the Runner-configured proxy by default. Page enumeration/control remains Work-Session scoped; close_page can close only a page owned by that Work Session, never the whole browser or another session/pre-existing tab.",
+    "description": "Browse in the user's Google Chrome, where their Google account is already signed in. The existing profile, cookies and sign-in sessions are preserved across Browser restarts. Supports normal browsing, screenshots, DOM, network and performance inspection. On Linux this profile uses Chrome native network settings; on non-Linux Runners the normal page path uses the Runner-configured proxy by default. Page enumeration/control remains Work-Session scoped; close_page can close only a page owned by that Work Session, never the whole browser or another session/pre-existing tab.",
     "id": "browser",
     "title": "Browser"
   },
@@ -112,13 +112,13 @@ export const DEVELOPER_CAPABILITY_TAXONOMY = [
     "title": "Skills"
   },
   {
-    "access": "Use manage_projects/manage_workspaces before a lease, then open the selected repository or workspace explicitly.",
-    "description": "Create, open and inspect registered repositories and durable workspaces while keeping repository lifecycle separate from execution state.",
+    "access": "Call manage_projects create with project to create local + GitHub repositories; add one working_dirs path to onboard an existing folder. Use clone_repository for an existing remote, then open_repository. delete only unregisters the Project.",
+    "description": "Create local/private GitHub repositories, onboard existing folders, clone and inspect Projects, and open branch Workspaces. Developer handles Git/GitHub credentials; gh and browser setup are not required.",
     "id": "projects-workspaces",
     "title": "Projects & Workspaces"
   },
   {
-    "access": "Use manage_mcp for Runner-global provider lifecycle; inside a lease use discover_tools/invoke for exact provider capabilities.",
+    "access": "Use manage_mcp for provider lifecycle. Use GitHub MCP for Actions, artifacts, releases and collaboration, not Browser automation; Git source/publication uses Developer native Git. Discover an exact schema once and reuse it.",
     "description": "Manage configured MCP providers and external integration capabilities without exposing every child tool eagerly.",
     "id": "integrations-mcp",
     "title": "Integrations & MCP"
@@ -148,14 +148,14 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "83e3688340551a27bce70902a765ec90fd101b7acbb77b4123ba01c2e6336dc9",
+        "contract_sha256": "78234b1160e98abf921280ac5df6fe58037f8dc9038651dce99944d72442f023",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.24"
       }
     },
     "tools": {}
   },
-  "instructions": "An active Developer Turn is a continuous working session. MUST use review.owner_input_requests for all owner questions/approvals. Owner replies continue the same Turn. Continue independent work while waiting. Do not send a final answer or finalize merely to request input. Pending requests preserve Turn/resources without a deadline. Developer is local-first. Use discover_tools; search runner_memory. Use exact user_prompt/interaction_id/turn_id. close_repository releases. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files: register it with manage_artifacts before Turn finalization using exact live lease/work_session/turn_id; not source/tests/config/cache/temp. Outputs: local_url/online_url; get_preview(path) only for interactive HTML. Finalize/close never publish Git. Review Handoff and Onboarding every Turn; read fully per new conversation. Reviews: progress/evidence/next action. Turn jobs stop on completion; deploy services separately. Live jobs do not lock unrelated work.",
+  "instructions": "An active Developer Turn is a continuous working session. MUST use review.owner_input_requests for all owner questions/approvals. Owner replies continue the same Turn. Continue independent work while waiting. Do not send a final answer or finalize merely to request input. Pending requests preserve Turn/resources without a deadline. Developer is local-first. Use discover_tools; search runner_memory. Use exact user_prompt/interaction_id/turn_id. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files: register it with manage_artifacts before Turn finalization using exact live lease/work_session/turn_id; not source/tests/config/cache/temp. Outputs: local_url/online_url; get_preview(path) only for interactive HTML. Finalize/close never publish Git. Review Handoff and Onboarding every Turn; read fully per new conversation. Turn jobs stop on completion; deploy services separately. GitHub repo create/onboard: manage_projects create. GitHub services: GitHub MCP, not Browser; gh not required.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"

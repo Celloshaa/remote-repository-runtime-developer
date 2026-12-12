@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 83e3688340551a27bce70902a765ec90fd101b7acbb77b4123ba01c2e6336dc9
+// sha256: 78234b1160e98abf921280ac5df6fe58037f8dc9038651dce99944d72442f023
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "83e3688340551a27bce70902a765ec90fd101b7acbb77b4123ba01c2e6336dc9";
+export const CONTRACT_SHA256 = "78234b1160e98abf921280ac5df6fe58037f8dc9038651dce99944d72442f023";
 export const RELEASE_VERSION = "2.5.24";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
@@ -69,7 +69,7 @@ export const DEVELOPER_CAPABILITY_TAXONOMY = [
   },
   {
     "access": "Open a repository/workspace, discover chrome-devtools, then use only the Developer-provided page-level Chrome MCP tools. new_page exposes only optional proxy:boolean for network selection. On Linux, omit proxy to use the persistent authenticated profile with Chrome's native network settings; proxy=false requests an isolated direct session. On non-Linux Runners, omit proxy or set true for the Runner-configured canonical proxy, and set false only when the owner explicitly requests a direct page. Browser executable/profile/CDP paths and all proxy URL/server/PAC/auth/environment/Chrome configuration are private Runner state and must never be constructed or supplied by the model.",
-    "description": "Browse in the user's Google Chrome, where their Google account is already signed in. The existing profile, cookies and sign-in sessions are preserved across Browser restarts. Supports normal browsing, screenshots, DOM, network and performance inspection. On Linux this profile connects directly by default; on non-Linux Runners the normal page path uses the Runner-configured proxy by default. Page enumeration/control remains Work-Session scoped; close_page can close only a page owned by that Work Session, never the whole browser or another session/pre-existing tab.",
+    "description": "Browse in the user's Google Chrome, where their Google account is already signed in. The existing profile, cookies and sign-in sessions are preserved across Browser restarts. Supports normal browsing, screenshots, DOM, network and performance inspection. On Linux this profile uses Chrome native network settings; on non-Linux Runners the normal page path uses the Runner-configured proxy by default. Page enumeration/control remains Work-Session scoped; close_page can close only a page owned by that Work Session, never the whole browser or another session/pre-existing tab.",
     "id": "browser",
     "title": "Browser"
   },
@@ -110,13 +110,13 @@ export const DEVELOPER_CAPABILITY_TAXONOMY = [
     "title": "Skills"
   },
   {
-    "access": "Use manage_projects/manage_workspaces before a lease, then open the selected repository or workspace explicitly.",
-    "description": "Create, open and inspect registered repositories and durable workspaces while keeping repository lifecycle separate from execution state.",
+    "access": "Call manage_projects create with project to create local + GitHub repositories; add one working_dirs path to onboard an existing folder. Use clone_repository for an existing remote, then open_repository. delete only unregisters the Project.",
+    "description": "Create local/private GitHub repositories, onboard existing folders, clone and inspect Projects, and open branch Workspaces. Developer handles Git/GitHub credentials; gh and browser setup are not required.",
     "id": "projects-workspaces",
     "title": "Projects & Workspaces"
   },
   {
-    "access": "Use manage_mcp for Runner-global provider lifecycle; inside a lease use discover_tools/invoke for exact provider capabilities.",
+    "access": "Use manage_mcp for provider lifecycle. Use GitHub MCP for Actions, artifacts, releases and collaboration, not Browser automation; Git source/publication uses Developer native Git. Discover an exact schema once and reuse it.",
     "description": "Manage configured MCP providers and external integration capabilities without exposing every child tool eagerly.",
     "id": "integrations-mcp",
     "title": "Integrations & MCP"
@@ -146,14 +146,14 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "83e3688340551a27bce70902a765ec90fd101b7acbb77b4123ba01c2e6336dc9",
+        "contract_sha256": "78234b1160e98abf921280ac5df6fe58037f8dc9038651dce99944d72442f023",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.24"
       }
     },
     "tools": {}
   },
-  "instructions": "An active Developer Turn is a continuous working session. MUST use review.owner_input_requests for all owner questions/approvals. Owner replies continue the same Turn. Continue independent work while waiting. Do not send a final answer or finalize merely to request input. Pending requests preserve Turn/resources without a deadline. Developer is local-first. Use discover_tools; search runner_memory. Use exact user_prompt/interaction_id/turn_id. close_repository releases. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files: register it with manage_artifacts before Turn finalization using exact live lease/work_session/turn_id; not source/tests/config/cache/temp. Outputs: local_url/online_url; get_preview(path) only for interactive HTML. Finalize/close never publish Git. Review Handoff and Onboarding every Turn; read fully per new conversation. Reviews: progress/evidence/next action. Turn jobs stop on completion; deploy services separately. Live jobs do not lock unrelated work.",
+  "instructions": "An active Developer Turn is a continuous working session. MUST use review.owner_input_requests for all owner questions/approvals. Owner replies continue the same Turn. Continue independent work while waiting. Do not send a final answer or finalize merely to request input. Pending requests preserve Turn/resources without a deadline. Developer is local-first. Use discover_tools; search runner_memory. Use exact user_prompt/interaction_id/turn_id. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files: register it with manage_artifacts before Turn finalization using exact live lease/work_session/turn_id; not source/tests/config/cache/temp. Outputs: local_url/online_url; get_preview(path) only for interactive HTML. Finalize/close never publish Git. Review Handoff and Onboarding every Turn; read fully per new conversation. Turn jobs stop on completion; deploy services separately. GitHub repo create/onboard: manage_projects create. GitHub services: GitHub MCP, not Browser; gh not required.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -984,14 +984,15 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Manage registered repositories and native Git lifecycle. Git handles repository source; Developer manages Git authentication; gh is not required. Use get_git_ruleset/set_git_ruleset for shared repository Git rules. During active branch work use publish_current_branch through invoke; push_repository remains the separate safe lifecycle/handoff primitive. Existing create/clone/inspect/fetch/pull/sync actions retain their documented semantics. No action force-pushes, discards WIP or silently resolves conflicts.",
+    "description": "Create, onboard and manage repositories using Developer-managed Git/GitHub credentials. For a new local + private GitHub repository, use action=create with project; omit working_dirs. To onboard an existing folder, use create with one working_dirs path. No gh, token handling or GitHub website is required. clone_repository retrieves an existing remote. delete unregisters the Project only; it does not delete local files or the GitHub repository. Git handles source work. Use get_git_ruleset/set_git_ruleset for rules and invoke publish_current_branch during active branch work; push_repository is the separate safe lifecycle/handoff publication operation. Never force or discard WIP.",
     "inputSchema": {
       "oneOf": [
         {
           "additionalProperties": false,
           "properties": {
             "action": {
-              "const": "list"
+              "const": "list",
+              "description": "List registered Projects, repository root and GitHub credential availability."
             },
             "runner": {
               "minLength": 1,
@@ -1008,7 +1009,8 @@ export const PUBLIC_TOOLS = [
           "additionalProperties": false,
           "properties": {
             "action": {
-              "const": "doctor"
+              "const": "doctor",
+              "description": "Inspect Runner configuration without opening a lease or starting providers."
             },
             "runner": {
               "minLength": 1,
@@ -1025,7 +1027,8 @@ export const PUBLIC_TOOLS = [
           "additionalProperties": false,
           "properties": {
             "action": {
-              "const": "repair"
+              "const": "repair",
+              "description": "Back up and repair only invalid Runner configuration references; preserve repositories and credentials."
             },
             "runner": {
               "minLength": 1,
@@ -1042,7 +1045,8 @@ export const PUBLIC_TOOLS = [
           "additionalProperties": false,
           "properties": {
             "action": {
-              "const": "reset_runtime"
+              "const": "reset_runtime",
+              "description": "Explicit emergency configuration reset; requires reset_minimal confirmation and preserves repository data."
             },
             "confirm": {
               "const": "reset_minimal"
@@ -1063,7 +1067,8 @@ export const PUBLIC_TOOLS = [
           "additionalProperties": false,
           "properties": {
             "action": {
-              "const": "create"
+              "const": "create",
+              "description": "Create a new local AND private GitHub repository using the Vault credential, then register it. Omit working_dirs for a new repository; supply one existing folder to onboard it. No gh, API token or browser setup is needed."
             },
             "project": {
               "description": "Registered Project name. When working_dirs is omitted this is also the new local folder/GitHub repository name: start and end with a letter or digit and use only letters, digits, dot, underscore or hyphen.",
@@ -1096,7 +1101,8 @@ export const PUBLIC_TOOLS = [
           "additionalProperties": false,
           "properties": {
             "action": {
-              "const": "set_working_dirs"
+              "const": "set_working_dirs",
+              "description": "Explicitly reassign a registered Project to one existing Git worktree; rejects active ownership or preserved branch Workspaces."
             },
             "project": {
               "minLength": 1,
@@ -1128,7 +1134,8 @@ export const PUBLIC_TOOLS = [
           "additionalProperties": false,
           "properties": {
             "action": {
-              "const": "inspect_repository"
+              "const": "inspect_repository",
+              "description": "Inspect an existing local Git folder without changing it or registering it."
             },
             "repository": {
               "minLength": 1,
@@ -1150,7 +1157,8 @@ export const PUBLIC_TOOLS = [
           "additionalProperties": false,
           "properties": {
             "action": {
-              "const": "initialize_repository"
+              "const": "initialize_repository",
+              "description": "Exceptional explicit Git initialization; normal creation/onboarding uses create instead."
             },
             "repository": {
               "minLength": 1,
@@ -1172,7 +1180,8 @@ export const PUBLIC_TOOLS = [
           "additionalProperties": false,
           "properties": {
             "action": {
-              "const": "materialize"
+              "const": "materialize",
+              "description": "Materialize an exact supplied Git commit into the supplied runtime target and register it; never guess a ref or SHA."
             },
             "git_ref": {
               "minLength": 1,
@@ -1214,7 +1223,8 @@ export const PUBLIC_TOOLS = [
           "additionalProperties": false,
           "properties": {
             "action": {
-              "const": "list_remote_repositories"
+              "const": "list_remote_repositories",
+              "description": "List accessible GitHub repositories with the existing Vault credential; no token handling or browser required."
             },
             "filter": {
               "maxLength": 200,
@@ -1244,7 +1254,8 @@ export const PUBLIC_TOOLS = [
           "additionalProperties": false,
           "properties": {
             "action": {
-              "const": "clone_repository"
+              "const": "clone_repository",
+              "description": "Clone or reuse an existing GitHub repository and register its local Project with Developer-managed credentials."
             },
             "github_repository": {
               "description": "Existing GitHub repository identity in exact owner/repository form. Use create instead when the repository does not already exist remotely.",
@@ -1272,7 +1283,8 @@ export const PUBLIC_TOOLS = [
           "additionalProperties": false,
           "properties": {
             "action": {
-              "const": "fetch_repository"
+              "const": "fetch_repository",
+              "description": "Explicitly fetch a registered repository without changing its worktree."
             },
             "project": {
               "minLength": 1,
@@ -1294,7 +1306,8 @@ export const PUBLIC_TOOLS = [
           "additionalProperties": false,
           "properties": {
             "action": {
-              "const": "pull_repository"
+              "const": "pull_repository",
+              "description": "Explicit ff-only synchronization of an idle registered repository; never merge, rebase or reset."
             },
             "project": {
               "minLength": 1,
@@ -1316,7 +1329,8 @@ export const PUBLIC_TOOLS = [
           "additionalProperties": false,
           "properties": {
             "action": {
-              "const": "push_repository"
+              "const": "push_repository",
+              "description": "Safe idle Project/handoff publication; requires clean tracked non-diverged state. During active branch work use invoke publish_current_branch instead."
             },
             "project": {
               "minLength": 1,
@@ -1338,7 +1352,8 @@ export const PUBLIC_TOOLS = [
           "additionalProperties": false,
           "properties": {
             "action": {
-              "const": "create_zip"
+              "const": "create_zip",
+              "description": "Export committed HEAD as a source ZIP; exclude dirty/untracked WIP and leave it unchanged."
             },
             "project": {
               "minLength": 1,
@@ -1360,7 +1375,8 @@ export const PUBLIC_TOOLS = [
           "additionalProperties": false,
           "properties": {
             "action": {
-              "const": "delete"
+              "const": "delete",
+              "description": "Remove only the Developer Project registration. Preserve local files and the remote GitHub repository."
             },
             "project": {
               "minLength": 1,
@@ -1382,7 +1398,8 @@ export const PUBLIC_TOOLS = [
           "additionalProperties": false,
           "properties": {
             "action": {
-              "const": "plan"
+              "const": "plan",
+              "description": "Read the existing Project Shrimp task authority; does not create another plan or start a provider."
             },
             "after": {
               "description": "Wait until the snapshot revision differs; omit for immediate read.",
@@ -1414,7 +1431,8 @@ export const PUBLIC_TOOLS = [
           "additionalProperties": false,
           "properties": {
             "action": {
-              "const": "repository_sync_status"
+              "const": "repository_sync_status",
+              "description": "Inspect local/remote tracking status without fetching or mutating source."
             },
             "github_repository": {
               "minLength": 1,
@@ -1439,7 +1457,8 @@ export const PUBLIC_TOOLS = [
           "additionalProperties": false,
           "properties": {
             "action": {
-              "const": "get_git_ruleset"
+              "const": "get_git_ruleset",
+              "description": "Read the one effective Git ruleset shared by all Project worktrees."
             },
             "project": {
               "minLength": 1,
@@ -1461,7 +1480,8 @@ export const PUBLIC_TOOLS = [
           "additionalProperties": false,
           "properties": {
             "action": {
-              "const": "set_git_ruleset"
+              "const": "set_git_ruleset",
+              "description": "Validate and atomically replace the complete shared Git ruleset; never partially install it."
             },
             "project": {
               "minLength": 1,
@@ -5608,7 +5628,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Create or resume a durable non-Git workspace on the selected Runner and start one Turn for the current user request. Copy the exact user message into user_prompt. Omit workspace only to create a new workspace; reuse the returned workspace identity for later turns. Use the returned lease, turn_id and work_session with invoke to discover and execute tools. Finalize the Turn before answering and close_repository when releasing the lease.",
+    "description": "Create or resume a durable non-Git workspace on the selected Runner and start one Turn for the current user request. Copy the exact user message into user_prompt. Omit workspace only to create a new workspace; reuse the returned workspace identity for later turns. Use the returned lease, turn_id and work_session with invoke to discover and execute tools. Use review.owner_input_requests for every owner question or approval. Owner replies continue this same Turn; continue independent work while waiting. Finalize only terminal work with owner input resolved; close_repository releases the lease.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -5755,7 +5775,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Invoke one detailed tool from the immutable catalog of an open lease. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. invoke requires review.turn_finalization=continue. The same call carries only the bounded handoff_delta plus next_action, with no acknowledgement-only round trip. The Runner atomically merges the delta into the single evolving structured Handoff before executing the next action. Non-empty semantic review answers are persisted into the current Turn chronology. Do not copy chronological tool activity into Handoff. Optional work_session selects the Work Session returned by open_repository. Every invocation must name the returned active turn_id. Call open_repository or open_ephemeral_workspace first for each new user interaction; invoke never begins an unrecorded or implicit Turn.",
+    "description": "Invoke one detailed tool from the immutable catalog of an open lease. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. invoke requires review.turn_finalization=continue. The same call carries only the bounded handoff_delta plus next_action, with no acknowledgement-only round trip. The Runner atomically merges the delta into the single evolving structured Handoff before executing the next action. Non-empty semantic review answers are persisted into the current Turn chronology. Do not copy chronological tool activity into Handoff. Optional work_session selects the Work Session returned by open_repository. Every invocation must name the returned active turn_id. Open a Turn for a new task with open_repository or open_ephemeral_workspace. Continue owner replies and independent work in the existing Turn; do not reopen merely to ask or wait. invoke never begins an implicit Turn. Discover an exact tool schema once when needed; reuse its descriptor instead of repeatedly rediscovering it.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -6305,7 +6325,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Only after work is terminal and owner-input requests are resolved, mandatory repository-work step before the assistant sends its final user-visible response: finalize the current Turn and close only the referenced repository lease ownership. This is a semantic lifecycle operation only. It never stages, commits, pushes, selects branches, or publishes source or documents. Git operations are explicit model decisions governed by repository policy. Dirty or unpublished work, arbitrary branches, detached HEAD and missing upstream do not prevent finalization; record the actual outcome and preserve existing work. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. When outcome is omitted, successful close records the Turn as completed. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success when an explicit non-success outcome is supplied. Finalizes an unfinished Turn and releases its execution lease; an already finalized Turn remains unchanged. Omitting outcome releases unfinished work as interrupted, never as proven completion. Conversation identity persists.",
+    "description": "Only after work is terminal and owner-input requests are resolved, mandatory repository-work step before the assistant sends its final user-visible response: finalize the current Turn and close only the referenced repository lease ownership. This is a semantic lifecycle operation only. It never stages, commits, pushes, selects branches, or publishes source or documents. Git operations are explicit model decisions governed by repository policy. Dirty or unpublished work, arbitrary branches, detached HEAD and missing upstream do not prevent finalization; record the actual outcome and preserve existing work. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success when an explicit non-success outcome is supplied. Finalizes an unfinished Turn and releases its execution lease; an already finalized Turn remains unchanged. Omitting outcome releases unfinished work as interrupted, never as proven completion. Conversation identity persists.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
