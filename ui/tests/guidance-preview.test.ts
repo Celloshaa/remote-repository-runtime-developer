@@ -88,7 +88,7 @@ test('Preview uses existing lifecycle and artifact inventory with non-destructiv
   assert.match(browser,/Developer-managed tabs across repositories/);
   assert.match(browser,/grouped=new Map/);
   assert.match(browser,/setPreviewOpen\(runner,tab\.id,true\)/);
-  assert.match(browser,/>Preview</);
+  assert.match(browser,/changing\(\)===tab\.id\?'Opening…':'Preview'/);
   assert.match(browser,/closeBrowserTab\(runner,tab\.id\)/);
   assert.match(browser,/queueMicrotask/);
   const css=source('ui/src/features/activity/guidance-preview.css');
