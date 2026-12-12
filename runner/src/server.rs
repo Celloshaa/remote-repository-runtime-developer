@@ -629,7 +629,8 @@ fn duplicate_stream(stream: TcpStream) -> std::io::Result<(TcpStream, TcpStream)
 
 #[cfg(target_os = "linux")]
 pub(crate) fn owner_preview_roots(config: &std::path::Path, project: &str) -> Result<std::collections::BTreeSet<PathBuf>> {
-    let resolved = crate::core::resolve_repository(config, project)?;
+    let resolved = crate::core::resolve_repository(config, project)
+        .map_err(|_| anyhow::anyhow!("Preview project is unavailable"))?;
     Ok(crate::workspace::project_roots(config, project, &resolved.canonical_repository)?
         .into_iter().map(|(root, _)| root).collect())
 }
