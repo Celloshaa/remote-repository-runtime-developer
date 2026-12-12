@@ -165,5 +165,6 @@ test('semantic notifications identify the branch, summarize the event and open t
     assert.equal(route.get('conversation'), 'conversation-a');
     assert.equal(route.get('turn'), 'turn-a');
     assert.equal(route.get('view'), 'console');
+    assert.equal(route.get('section'), kind === 'owner.input_required' ? 'conversation' : null);
   }
 });

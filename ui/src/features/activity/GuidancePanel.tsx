@@ -109,9 +109,21 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
           fallback={<>
             <div class="guidance-message guidance-model guidance-request"><strong>Model</strong><p dir="auto">{message().owner_text}</p>{messageTime(message().created_at)}</div>
             <Show when={message().answer_text !== null} fallback={<Show when={props.active} fallback={<small class="guidance-pending">Turn ended without an owner reply</small>}>
+              <small class="guidance-pending">Waiting for your reply · this Turn stays open</small>
               <form class="guidance-reply" onSubmit={event => {event.preventDefault(); void reply(message());}}>
                 <textarea
                   aria-label="Reply to model request"
+                  ref={element => {
+                    const params = new URLSearchParams(location.hash.split('?')[1] ?? '');
+                    if (params.get('turn') === props.turn.turn_id && params.get('section') === 'conversation'
+                      && thread().find(item => item.direction === 'model_to_owner' && item.answer_text === null)?.guidance_id === guidanceId) {
+                      queueMicrotask(() => {
+                        if (!element.isConnected) return;
+                        element.scrollIntoView({block: 'center'});
+                        element.focus({preventScroll: true});
+                      });
+                    }
+                  }}
                   dir="auto"
                   placeholder="Reply to the model…"
                   rows={2}

@@ -197,12 +197,21 @@ export function ConsolePanel(props: Props) {
     const id = selectedTurnId() ?? '';
     if (id === selectedIdentity) return;
     selectedIdentity = id;
-    setTurnSection('overview');
+    setTurnSection(new URLSearchParams(location.hash.split('?')[1] ?? '').get('section') === 'conversation' ? 'conversation' : 'overview');
     if (id) {
       const turn = turns().find(item => item.turn_id === id);
       if (!turn?.hydrated) void loadTurn(id);
     }
   });
+
+  const openNotificationConversation = () => {
+    const params = new URLSearchParams(location.hash.split('?')[1] ?? '');
+    if (params.get('turn') === selectedTurnId() && params.get('section') === 'conversation') {
+      setTurnSection('conversation');
+    }
+  };
+  window.addEventListener('hashchange', openNotificationConversation);
+  onCleanup(() => window.removeEventListener('hashchange', openNotificationConversation));
 
   createEffect(() => {
     if (turnSection() !== 'overview') return;

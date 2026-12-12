@@ -120,6 +120,7 @@ export function eventNotification(event: PushEvent, publicOrigin: string, slug: 
   route.hash = `workspace?${new URLSearchParams({
     runner: slug, view: 'console', project: event.project, conversation: event.conversation_id, turn: event.turn_id,
   })}`;
+  if (event.kind === 'owner.input_required') route.hash += '&section=conversation';
   const labels = {
     'turn.started': 'Started',
     'turn.completed': 'Finished',

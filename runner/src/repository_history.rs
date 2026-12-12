@@ -522,6 +522,22 @@ impl RepositoryHistory {
                 return Ok((existing, false));
             }
         }
+        // An owner-input exchange is a continuation, not a new task boundary.
+        // Keep this decision in the same transaction as global supersession.
+        let waiting = transaction.query_row(
+            "SELECT turn_id, conversation_id, ordinal, started_at, completed_at, status,
+                    prompt_bytes, prompt_sha256, title, metadata_json FROM turns t
+             WHERE conversation_id=?1 AND status='active' AND deleted_at IS NULL
+               AND EXISTS(SELECT 1 FROM turn_guidance g WHERE g.turn_id=t.turn_id
+                   AND direction='model_to_owner'
+                   AND (answer_text IS NULL OR delivered_event_id IS NULL))
+             ORDER BY ordinal DESC LIMIT 1",
+            [conversation_id], turn_record,
+        ).optional()?;
+        if let Some(turn) = waiting {
+            transaction.commit()?;
+            return Ok((turn, false));
+        }
         if reuse_active_prompt && let Some(prompt) = prompt_bytes {
             let existing = transaction.query_row(
                 "SELECT turn_id, conversation_id, ordinal, started_at, completed_at, status,
@@ -544,6 +560,16 @@ impl RepositoryHistory {
         // Beginning a new repository interaction is concrete evidence that every unfinished
         // prior repository Turn was superseded. Keep this atomic with insertion and repair
         // Conversation pointers; never invent a timeout or background janitor.
+        let waiting_elsewhere: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM turns t JOIN turn_guidance g USING(turn_id)
+             WHERE t.status='active' AND t.deleted_at IS NULL
+               AND g.direction='model_to_owner'
+               AND (g.answer_text IS NULL OR g.delivered_event_id IS NULL))",
+            [], |row| row.get(0),
+        )?;
+        if waiting_elsewhere {
+            bail!("An active Turn is waiting for owner input. Resume its Conversation, or explicitly cancel/take over that work before starting another Turn in this Workspace");
+        }
         let prior_active = {
             let mut statement = transaction.prepare(
                 "SELECT turn_id, conversation_id, metadata_json
@@ -1159,6 +1185,23 @@ impl RepositoryHistory {
                     request_preview: None,
                     result_preview: None,
                     detail: None,
+                }, None, None)?;
+                transaction.commit()?;
+                return Ok(Some(event));
+            }
+            let waiting: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM turn_guidance WHERE turn_id=?1
+                 AND direction='model_to_owner' AND answer_text IS NULL)",
+                [turn_id], |row| row.get(0),
+            )?;
+            if waiting {
+                let event = format!("guidance-owner-input:{}", Uuid::new_v4());
+                let ordinal = next_ordinal(&transaction,
+                    "SELECT COALESCE(MAX(ordinal), -1) + 1 FROM log_items WHERE turn_id = ?1", turn_id)?;
+                insert_log_item(&transaction, &LogItemWrite {
+                    item_id: &event, turn_id, ordinal: sql_u64(ordinal)?, occurred_at: completed_at,
+                    kind: "called", tool: Some(tool), summary: "Turn remains active awaiting owner input",
+                    status: Some("failed"), request_preview: None, result_preview: None, detail: None,
                 }, None, None)?;
                 transaction.commit()?;
                 return Ok(Some(event));
@@ -3065,6 +3108,61 @@ mod tests {
         assert!(answer == "first" || answer == "second");
 
         drop(history);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn live_guidance_owner_input_preserves_turn_across_host_messages_and_restart() {
+        let (root, history) = fixture();
+        history.ensure_conversation("chat", 1, "fixture").unwrap();
+        let (turn, _) = history.ensure_turn("chat", Some("original-host-message"), Some(b"work"), 2, None).unwrap();
+        history.append_review_with_owner_input_requests("chat", AutoLogItemWrite {
+            item_id: "review:question", turn_id: &turn.turn_id, occurred_at: 3,
+            kind: "review", tool: None, summary: "Need owner input", status: Some("success"),
+            request_preview: None, result_preview: None, detail: None,
+        }, &["Which option should I use?"]).unwrap();
+        let request = history.guidance(&turn.turn_id).unwrap().remove(0);
+        let reopened = RepositoryHistory { path: history.path.clone() };
+        let (continued, created) = reopened.ensure_turn("chat", Some("next-host-message"), Some(b"continue"), 100_000, None).unwrap();
+        assert!(!created);
+        assert_eq!(continued.turn_id, turn.turn_id);
+        assert_eq!(continued.prompt_bytes.as_deref(), Some(b"work".as_slice()));
+        history.ensure_conversation("other-chat", 4, "fixture").unwrap();
+        assert!(history.ensure_turn("other-chat", Some("other-message"), Some(b"unrelated"), 100_001, None).is_err());
+        for tool in ["finalize_turn", "close_repository"] {
+            let event = history.finalize_model_turn("chat", &turn.turn_id, 100_002, "completed", None, tool).unwrap().unwrap();
+            assert!(event.starts_with("guidance-owner-input:"));
+            assert_eq!(history.turn("chat", &turn.turn_id).unwrap().unwrap().status, "active");
+        }
+        history.reply_to_owner_input_request("chat", &turn.turn_id, &request.guidance_id, "Use option A", 100_003).unwrap();
+        assert!(history.reply_to_owner_input_request("chat", &turn.turn_id, &request.guidance_id, "duplicate", 100_004).is_err());
+        let (continued, created) = history.ensure_turn("chat", Some("resume-after-reply"), Some(b"resume"), 100_005, None).unwrap();
+        assert!(!created);
+        assert_eq!(continued.turn_id, turn.turn_id);
+        let event = history.finalize_model_turn("chat", &turn.turn_id, 100_006, "completed", None, "finalize_turn").unwrap().unwrap();
+        assert!(event.starts_with("guidance-owner-response:"));
+        assert_eq!(history.turn("chat", &turn.turn_id).unwrap().unwrap().status, "active");
+        let response = history.claimed_owner_responses(&turn.turn_id, &event).unwrap().unwrap();
+        assert!(response.to_string().contains("Use option A"));
+        assert!(history.finalize_model_turn("chat", &turn.turn_id, 100_007, "completed", None, "finalize_turn").unwrap().is_none());
+        assert_eq!(history.turn("chat", &turn.turn_id).unwrap().unwrap().status, "completed");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn live_guidance_owner_can_explicitly_cancel_waiting_turn() {
+        let (root, history) = fixture();
+        history.ensure_conversation("chat", 1, "fixture").unwrap();
+        let (turn, _) = history.ensure_turn("chat", Some("host"), Some(b"work"), 2, None).unwrap();
+        history.append_review_with_owner_input_requests("chat", AutoLogItemWrite {
+            item_id: "review:question", turn_id: &turn.turn_id, occurred_at: 3,
+            kind: "review", tool: None, summary: "Need owner input", status: Some("success"),
+            request_preview: None, result_preview: None, detail: None,
+        }, &["Please confirm"]).unwrap();
+        history.finalize_turn_with_state("chat", &turn.turn_id, 4, "interrupted", None).unwrap();
+        assert_eq!(history.turn("chat", &turn.turn_id).unwrap().unwrap().status, "interrupted");
+        assert!(history.reply_to_owner_input_request("chat", &turn.turn_id,
+            &history.guidance(&turn.turn_id).unwrap()[0].guidance_id, "too late", 5).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -66,5 +66,7 @@ test('mobile PWA uses explicit PushManager subscription and persistent service-w
   assert.match(worker, /developer-icon-192\.png/);
   assert.match(worker, /addEventListener\('notificationclick'/);
   assert.match(worker, /openWindow/);
+  assert.match(consoleSource, /get\('section'\) === 'conversation'/);
+  assert.match(consoleSource, /hashchange', openNotificationConversation/);
   assert.doesNotMatch(worker, /addEventListener\('fetch'|caches\./);
 });

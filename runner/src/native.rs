@@ -2726,7 +2726,7 @@ fn open_repository_output(
     };
     history.record_turn_git_before(&session.id, &turn.turn_id, &git)?;
     let mut instructions = format!(
-        "{}\n\n{}\n\nLease capabilities: {}. Conversation: {}. Exact user_prompt is persisted; pass turn_id to invoke. Temporary ExecutionInProgress/RepositoryWorkBusy or a running managed job never starts a new user Turn: keep the current lease/work_session/turn_id/interaction_id, observe or wait for existing work, and retry the exact action; reopen only when the tool explicitly requires lease refresh, preserving the same exact user_prompt and interaction_id. Historical registered artifacts are directly available through the top-level query_history tool: use scope=repository, view=artifacts with cursor/artifact_limit; do not discover another artifact provider. Prefer each artifact's local_path/local_url on this Runner and use online_url only when remote access is actually required. Use query_history scope=repository for other paged headers or explicitly selected prompt/log/final_state evidence across chats. Continue each Turn's evidence with its Conversation/Turn IDs and cursor; read_log_item expands one row. Use the latest linked_event_id as review_of. If rejected for a stale anchor, retry the same action once using details.review_of. Persist Live Guidance replies in review.guidance_answers against the delivering event. Canonical routes: review.owner_input_requests for owner input; manage_artifacts registers owner outputs and their local_url/online_url is the normal zero-process share path; use get_preview(path) only when the owner explicitly wants an interactive static HTML/site preview that needs inline or sibling assets; get_preview() is for current previews/managed localhost apps; Developer Browser is for Work Session tabs; GitHub MCP with Developer Vault is for GitHub and GitHub Actions hosted delivery; manage_execution is for durable Runner-local jobs; Shrimp is task state; Octofs is source files. Before answering, finalize_turn with truthful outcome/final_summary; close_repository releases the lease and classifies an unfinished Turn as interrupted. Neither operation deletes the Conversation.",
+        "{}\n\n{}\n\nLease capabilities: {}. Conversation: {}. Exact user_prompt is persisted; pass turn_id to invoke. Temporary ExecutionInProgress/RepositoryWorkBusy or a running managed job never starts a new user Turn: keep the current lease/work_session/turn_id/interaction_id, observe or wait for existing work, and retry the exact action; reopen only when the tool explicitly requires lease refresh, preserving the same exact user_prompt and interaction_id. Historical registered artifacts are directly available through the top-level query_history tool: use scope=repository, view=artifacts with cursor/artifact_limit; do not discover another artifact provider. Prefer each artifact's local_path/local_url on this Runner and use online_url only when remote access is actually required. Use query_history scope=repository for other paged headers or explicitly selected prompt/log/final_state evidence across chats. Continue each Turn's evidence with its Conversation/Turn IDs and cursor; read_log_item expands one row. Use the latest linked_event_id as review_of. If rejected for a stale anchor, retry the same action once using details.review_of. Persist Live Guidance replies in review.guidance_answers against the delivering event. Owner communication MUST use review.owner_input_requests in this Turn’s Live Guidance, for every question, clarification or approval. Never finalize, close or open another Turn merely to ask or wait. Continue independent work; otherwise wait for the owner without polling. Owner replies resume this same Turn. Canonical routes: review.owner_input_requests for owner input; manage_artifacts registers owner outputs and their local_url/online_url is the normal zero-process share path; use get_preview(path) only when the owner explicitly wants an interactive static HTML/site preview that needs inline or sibling assets; get_preview() is for current previews/managed localhost apps; Developer Browser is for Work Session tabs; GitHub MCP with Developer Vault is for GitHub and GitHub Actions hosted delivery; manage_execution is for durable Runner-local jobs; Shrimp is task state; Octofs is source files. Only when work is terminal and owner input is resolved, finalize_turn with truthful outcome/final_summary; close_repository releases the lease and classifies an unfinished Turn as interrupted. Neither operation deletes the Conversation.",
         crate::engineering::bootstrap_instructions(
             &project_instructions,
             &lease.runtime.skill_text("efficient-continuous-delivery")?,
@@ -4402,7 +4402,9 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
         Ok(Some(event)) => {
             publish_post_tool_correlation(runner, &lease, &session, &event, &call.name);
             session.changed.notify_waiters();
-            let message = if event.starts_with("guidance-owner-response:") {
+            let message = if event.starts_with("guidance-owner-input:") {
+                "This Turn is waiting for the owner's reply in Live Guidance and cannot be finalized or closed. Continue independent work; otherwise wait without polling. Resume this same Conversation and Turn when the owner replies. Only explicit owner cancellation or takeover ends waiting work."
+            } else if event.starts_with("guidance-owner-response:") {
                 "This Turn is still active. The owner's reply to a pending Live Guidance request is attached to this result; review it and retry finalization."
             } else {
                 "This Turn is still active. Reply to the pending Live Guidance and retry finalization with review.guidance_answers."
@@ -4731,13 +4733,25 @@ for line in sys.stdin:
         assert_eq!(batch["thread"][2]["id"], c.guidance_id);
         final_args["review_of"] = correlation["linked_event_id"].clone();
         final_args["review"]["guidance_answers"] = json!([{"guidance_id":c.guidance_id,"answer":"Answered C"}]);
-        let (completed, _) = tokio::time::timeout(Duration::from_secs(2), finalize(final_args))
-            .await
-            .expect("unanswered model_to_owner input must not block natural finalization");
+        let (waiting, correlation) = finalize(final_args.clone()).await;
+        assert_eq!(waiting["isError"], true);
+        assert_eq!(history.turn(&work.id, turn).unwrap().unwrap().status, "active");
+        let request = history.guidance(turn).unwrap().into_iter()
+            .find(|record| record.direction == "model_to_owner").unwrap();
+        history.reply_to_owner_input_request(&work.id, turn, &request.guidance_id,
+            "Confirmed", crate::activity::now()).unwrap();
+        final_args["review_of"] = correlation.unwrap()["linked_event_id"].clone();
+        final_args["review"]["guidance_answers"] = json!([]);
+        let (delivery, correlation) = finalize(final_args.clone()).await;
+        assert_eq!(delivery["isError"], true);
+        let correlation = correlation.unwrap();
+        assert!(history.claimed_owner_responses(turn, correlation["linked_event_id"].as_str().unwrap()).unwrap().is_some());
+        final_args["review_of"] = correlation["linked_event_id"].clone();
+        let (completed, _) = finalize(final_args).await;
         assert_eq!(completed["structuredContent"]["closed"], true, "{completed}");
         assert_eq!(history.turn(&work.id, turn).unwrap().unwrap().status, "completed");
         assert!(history.guidance(turn).unwrap().iter().any(|record| {
-            record.direction == "model_to_owner" && record.answer_text.is_none()
+            record.direction == "model_to_owner" && record.answer_text.as_deref() == Some("Confirmed")
         }));
         assert!(history.append_guidance(&work.id, turn, "Too late", false, crate::activity::now()).is_err());
         let closed = outcome_value(dispatch_native(&runner,&call(CLOSE_REPOSITORY,json!({
