@@ -2543,6 +2543,8 @@ fn ensure_request_turn(
             &turn.turn_id,
             crate::push::PushKind::TurnStarted,
             crate::push::turn_event_id(crate::push::PushKind::TurnStarted, &turn.turn_id, None),
+            turn.title.as_deref().unwrap_or("Repository work started"),
+            lease.workspace.branch.as_deref(),
         );
     }
 
@@ -3079,6 +3081,8 @@ fn persist_semantic_review(
                     &turn_id,
                     review_of,
                 ),
+                &owner_input_requests.join(" · "),
+                lease.workspace.branch.as_deref(),
             );
         }
         if model_responded {
@@ -3093,6 +3097,9 @@ fn persist_semantic_review(
                     &turn_id,
                     review_of,
                 ),
+                &review["guidance_answers"].as_array().into_iter().flatten()
+                    .filter_map(|answer| answer["answer"].as_str()).collect::<Vec<_>>().join(" · "),
+                lease.workspace.branch.as_deref(),
             );
         }
     }
@@ -4426,6 +4433,8 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
                         &turn_id,
                         Some(&status),
                     ),
+                    input.final_summary.as_deref().unwrap_or(&status),
+                    lease.workspace.branch.as_deref(),
                 );
             }
         }
@@ -5063,6 +5072,13 @@ for line in sys.stdin:
         let active = crate::activity::active_sessions(&root, &runner.leases);
         assert_eq!(active.len(), 1, "linked Workspaces are one logical Project");
         assert_eq!(active[0]["active_turns"].as_array().unwrap().len(), 4);
+        let terminal = &active[0]["active_turns"][0];
+        let terminal_root = owner_history_repository(&runner, "Fixture", terminal["session_id"].as_str(), terminal["turn_id"].as_str(), None).unwrap();
+        crate::repository_history::RepositoryHistory::open(&root, &terminal_root).unwrap()
+            .finalize_turn(terminal["session_id"].as_str().unwrap(), terminal["turn_id"].as_str().unwrap(), crate::activity::now(), "completed").unwrap();
+        let remaining = crate::activity::active_sessions(&root, &runner.leases);
+        assert_eq!(remaining[0]["active_turns"].as_array().unwrap().len(), 3);
+        assert!(remaining[0]["active_turns"].as_array().unwrap().iter().all(|row| row["turn_id"] != terminal["turn_id"]));
         let filtered = owner_repository_history(&runner, "Fixture", &OwnerRepositoryHistoryQuery {
             branch: Some("feature/beta".into()), ..query.clone()
         }).unwrap();
@@ -5158,10 +5174,10 @@ for line in sys.stdin:
         write("in_progress");
         let captured: InvokeInput = serde_json::from_value(json!({"lease":state["lease"],"turn_id":state["turn_id"],"tool":"shrimp__get_task_detail","arguments":{"taskId":task},"handoff_delta":{},"next_action":"Inspect task"})).unwrap();
         crate::activity::reconcile_task(&root, &lease, &captured);
-        let finish = json!({"lease":state["lease"],"outcome":"completed","final_summary":"Fixture complete"});
+        let finish = json!({"lease":state["lease"],"turn_id":state["turn_id"],"outcome":"completed","final_summary":"Fixture complete"});
         let blocked = dispatch_fixture_with_host_session(&runner, "finalize_turn", finish.clone(), "task-owner").await;
         assert_eq!(blocked["isError"], true, "{blocked}");
-        assert!(blocked.to_string().contains("still in_progress"));
+        assert!(blocked.to_string().contains("still in_progress"), "{blocked}");
         assert!(repository_history(&runner, &lease).unwrap().active_turn().unwrap().is_some());
         write("completed");
         let closed = dispatch_fixture_with_host_session(&runner, "finalize_turn", finish, "task-owner").await;

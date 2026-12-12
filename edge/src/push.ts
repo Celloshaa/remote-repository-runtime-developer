@@ -24,6 +24,8 @@ export interface PushEvent {
   event_id: string;
   kind: 'turn.started' | 'turn.completed' | 'owner.input_required' | 'model.responded';
   project: string;
+  summary?: string;
+  branch?: string | null;
   conversation_id: string;
   turn_id: string;
 }
@@ -113,22 +115,23 @@ async function subscriptionKey(slug: string, subject: string, endpoint: string):
   return `push:sub:${slug}:${await sha256(subject)}:${await sha256(endpoint)}`;
 }
 
-function eventNotification(event: PushEvent, publicOrigin: string, slug: string) {
+export function eventNotification(event: PushEvent, publicOrigin: string, slug: string) {
   const route = new URL(publicOrigin);
   route.hash = `workspace?${new URLSearchParams({
-    runner: slug, view: 'console', project: event.project, turn: event.turn_id,
+    runner: slug, view: 'console', project: event.project, conversation: event.conversation_id, turn: event.turn_id,
   })}`;
-  const url = route.toString();
-  switch (event.kind) {
-    case 'turn.started':
-      return { title: 'Developer · Turn started', body: `Work started in ${event.project}.`, url };
-    case 'turn.completed':
-      return { title: 'Developer · Turn finished', body: `Work finished in ${event.project}.`, url };
-    case 'owner.input_required':
-      return { title: 'Developer · Needs you', body: `The model needs your input in ${event.project}.`, url };
-    case 'model.responded':
-      return { title: 'Developer · Model replied', body: `A model response is ready in ${event.project}.`, url };
-  }
+  const labels = {
+    'turn.started': 'Started',
+    'turn.completed': 'Finished',
+    'owner.input_required': 'Needs your input',
+    'model.responded': 'Model replied',
+  };
+  const context = event.branch ? `${event.project} · ${event.branch}` : event.project;
+  return {
+    title: `${labels[event.kind]} · ${context}`,
+    body: event.summary?.trim() || `${labels[event.kind]} in ${context}. Open this Turn for details.`,
+    url: route.toString(),
+  };
 }
 
 function validEvent(value: unknown): value is PushEvent {
@@ -136,6 +139,8 @@ function validEvent(value: unknown): value is PushEvent {
   const event = value as Partial<PushEvent>;
   return typeof event.event_id === 'string' && event.event_id.length >= 8 && event.event_id.length <= 160
     && typeof event.kind === 'string' && EVENT_KINDS.has(event.kind)
+    && (event.summary === undefined || (typeof event.summary === 'string' && event.summary.trim().length > 0 && [...event.summary].length <= 360))
+    && (event.branch === undefined || event.branch === null || (typeof event.branch === 'string' && event.branch.length > 0 && event.branch.length <= 1024))
     && typeof event.project === 'string' && event.project.length > 0 && event.project.length <= 200
     && typeof event.conversation_id === 'string' && event.conversation_id.length > 0 && event.conversation_id.length <= 200
     && typeof event.turn_id === 'string' && event.turn_id.length > 0 && event.turn_id.length <= 200;

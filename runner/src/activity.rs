@@ -3866,11 +3866,19 @@ pub(crate) fn active_sessions(config: &Path, leases: &LeaseMap) -> Vec<Value> {
             continue;
         }
 
+        let history = crate::repository_history::RepositoryHistory::open(config, &lease.canonical_repository).ok();
         let continuity = crate::plan::continuity(config, &lease.project_name).ok();
         let mut urgent: Option<(u8, u64, Value)> = None;
         let mut latest: Option<(u64, Option<Value>)> = None;
 
         for session in sessions {
+            // A live lease/session is not proof of an unfinished Turn. Never
+            // advertise finalized, superseded or unavailable history as active work.
+            let Some(turn) = session.current_turn_id().and_then(|id| {
+                history.as_ref()?.turn(&session.id, &id).ok().flatten()
+            }).filter(|turn| turn.status == "active" && turn.completed_at.is_none()) else {
+                continue;
+            };
             let snapshot = snapshot(
                 config,
                 &lease.canonical_repository,
@@ -3932,7 +3940,7 @@ pub(crate) fn active_sessions(config: &Path, leases: &LeaseMap) -> Vec<Value> {
                     .unwrap_or_default();
                 json!({
                     "session_id": session.id,
-                    "title": session.title.as_deref().unwrap_or(&lease.project_name),
+                    "title": turn.title.as_deref().or(session.title.as_deref()).unwrap_or(&lease.project_name),
                     "project": lease.project_name,
                     "repository": lease.project_repository().to_string_lossy(),
                     "workspace_id": lease.workspace.id,
@@ -3993,7 +4001,8 @@ pub(crate) fn active_sessions(config: &Path, leases: &LeaseMap) -> Vec<Value> {
     let mut groups: Vec<Value> = Vec::new();
     for session in projected {
         let summary = json!({"session_id":session["session_id"],"turn_id":session["turn_id"],
-            "branch":session["branch"],"workspace_id":session["workspace_id"],"state":session["state"]});
+            "branch":session["branch"],"workspace_id":session["workspace_id"],"state":session["state"],
+            "title":session["title"],"last_activity":session["last_activity"]});
         if let Some(group) = groups.iter_mut().find(|group| group["repository"] == session["repository"]) {
             group["active_turns"].as_array_mut().unwrap().push(summary);
         } else {

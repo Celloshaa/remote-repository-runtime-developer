@@ -442,3 +442,17 @@ test('Unified history keeps newest ordering and applies an optional branch befor
   assert.match(source, /historyBranch: branch.trim\(\), historyRepository: null/);
   assert.match(readFileSync('ui/src/api/history.ts', 'utf8'), /\['branch', options.branch\]/);
 });
+
+
+test('active work shows one Project with individually identifiable live branch Turns', () => {
+  const manage = readFileSync('ui/src/pages/ManagePage.tsx', 'utf8');
+  assert.match(manage, /class="rr-active-project"/);
+  assert.match(manage, /each=\{session.active_turns\}/);
+  assert.match(manage, /turn.branch/);
+  assert.match(manage, /turn.title/);
+  assert.match(manage, /conversation: turn.session_id, turn: turn.turn_id/);
+  assert.match(manage, /Idle · Turn open/);
+  const css = readFileSync('ui/src/design/commercial.css', 'utf8');
+  assert.match(css, /\.rr-active-turn__copy \{[^}]*min-width: 0;[^}]*overflow-wrap: anywhere;/);
+  assert.match(css, /\.rr-active-turn > \.rr-button \{[^}]*min-height: 44px;/);
+});

@@ -21,13 +21,19 @@ test('Repositories keeps Active work first-class and links directly to Console h
   const repositories = section(manage, 'function RepositoriesView', 'function ConnectionView');
   for (const token of [
     'state.activeSessions',
-    'session.title',
+    'turn.title',
+    'turn.branch',
+    'turn.state',
     'session.project',
     'session.execution_label',
-    'session.next_action',
-    'session.session_id',
+    'turn.turn_id',
+    'turn.session_id',
   ]) assert.ok(repositories.includes(token), 'missing Active work field: ' + token);
   assert.match(repositories, /Open console/);
+  assert.match(repositories, /Open Turn/);
+  assert.match(repositories, /conversation: turn.session_id, turn: turn.turn_id/);
+  assert.match(repositories, /Idle · Turn open/);
+  assert.doesNotMatch(repositories, /join\(" \/ "\)/);
   assert.doesNotMatch(navigation, /label: 'Home'/);
 });
 

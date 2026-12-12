@@ -28,6 +28,8 @@ struct PushEvent<'a> {
     event_id: &'a str,
     kind: &'a str,
     project: &'a str,
+    summary: &'a str,
+    branch: Option<&'a str>,
     conversation_id: &'a str,
     turn_id: &'a str,
 }
@@ -54,6 +56,8 @@ pub(crate) fn publish(
     turn_id: &str,
     kind: PushKind,
     event_id: String,
+    summary: &str,
+    branch: Option<&str>,
 ) {
     let Some(origin) = runner.public_origin() else {
         return;
@@ -65,6 +69,8 @@ pub(crate) fn publish(
     } else {
         project.chars().take(200).collect()
     };
+    let summary: String = summary.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(360).collect();
+    let branch = branch.map(str::to_owned);
     let conversation_id = conversation_id.to_owned();
     let turn_id = turn_id.to_owned();
     let kind = kind.as_str();
@@ -96,6 +102,8 @@ pub(crate) fn publish(
             event_id: &event_id,
             kind,
             project: &project,
+            summary: &summary,
+            branch: branch.as_deref(),
             conversation_id: &conversation_id,
             turn_id: &turn_id,
         };

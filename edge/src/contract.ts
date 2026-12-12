@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: ee7a6753439a11c3c4c14f68f3b6e5d3fb90ae6c616664a3d17637c48403d75f
+// sha256: 9425239c710408a13cc20b4d02624572704b78f810ae34bcab50badc1f52472b
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "ee7a6753439a11c3c4c14f68f3b6e5d3fb90ae6c616664a3d17637c48403d75f";
+export const CONTRACT_SHA256 = "9425239c710408a13cc20b4d02624572704b78f810ae34bcab50badc1f52472b";
 export const RELEASE_VERSION = "2.5.21";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
@@ -148,7 +148,7 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "ee7a6753439a11c3c4c14f68f3b6e5d3fb90ae6c616664a3d17637c48403d75f",
+        "contract_sha256": "9425239c710408a13cc20b4d02624572704b78f810ae34bcab50badc1f52472b",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.21"
       }
@@ -2232,6 +2232,7 @@ export interface OpenEphemeralWorkspaceOutput {
 }
 
 export interface OpenRepositoryInput {
+  "authorize_branch_change"?: boolean;
   "base_ref"?: string;
   "branch"?: string;
   "conversation_id"?: string;
@@ -2384,6 +2385,7 @@ export interface OpenRepositoryOutput {
 export interface QueryHistoryInput {
   "artifact_cursor"?: string;
   "artifact_limit"?: number;
+  "branch"?: string;
   "conversation_id"?: string;
   "cursor"?: string;
   "kind"?: string;

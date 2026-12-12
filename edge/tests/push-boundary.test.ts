@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { routeOwnerPush, routeRunnerPushEvent, type PushEnvironment } from '../src/push';
+import { eventNotification, routeOwnerPush, routeRunnerPushEvent, type PushEnvironment } from '../src/push';
 
 class MemoryKv {
   readonly values = new Map<string, string>();
@@ -153,4 +153,17 @@ test('Runner push rejects wrong channel and prunes expired push endpoints', asyn
   assert.equal(accepted.status, 202);
   await Promise.all(waits);
   assert.equal([...kv.values.keys()].filter(key => key.startsWith('push:sub:developer:')).length, 0);
+});
+
+
+test('semantic notifications identify the branch, summarize the event and open the exact Turn', () => {
+  for (const kind of ['turn.started', 'turn.completed', 'owner.input_required', 'model.responded'] as const) {
+    const notification = eventNotification({event_id: 'fixture-event', kind, project: 'Fixture', branch: 'feature/alpha', summary: 'Please confirm the new layout before I continue.', conversation_id: 'conversation-a', turn_id: 'turn-a'}, 'https://developer.example.test', 'developer');
+    assert.match(notification.title, /Fixture · feature\/alpha/);
+    assert.equal(notification.body, 'Please confirm the new layout before I continue.');
+    const route = new URLSearchParams(new URL(notification.url).hash.split('?')[1]);
+    assert.equal(route.get('conversation'), 'conversation-a');
+    assert.equal(route.get('turn'), 'turn-a');
+    assert.equal(route.get('view'), 'console');
+  }
 });

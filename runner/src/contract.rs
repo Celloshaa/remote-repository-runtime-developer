@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: ee7a6753439a11c3c4c14f68f3b6e5d3fb90ae6c616664a3d17637c48403d75f
+// sha256: 9425239c710408a13cc20b4d02624572704b78f810ae34bcab50badc1f52472b
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "ee7a6753439a11c3c4c14f68f3b6e5d3fb90ae6c616664a3d17637c48403d75f";
+    "9425239c710408a13cc20b4d02624572704b78f810ae34bcab50badc1f52472b";
 pub const RELEASE_VERSION: &str = "2.5.21";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
@@ -233,7 +233,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "ee7a6753439a11c3c4c14f68f3b6e5d3fb90ae6c616664a3d17637c48403d75f",
+        "contract_sha256": "9425239c710408a13cc20b4d02624572704b78f810ae34bcab50badc1f52472b",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.21"
       }
@@ -4511,18 +4511,22 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Open one already-registered repository on an explicitly selected Runner and start exactly one Turn for this user interaction. The calling model MUST explicitly copy the current user message into user_prompt; ChatGPT does not supply it automatically. user_prompt is the sole product-level prompt ingress and is persisted immediately in the repository-scoped Conversation before any tool action. The response returns the current Handoff once, a bounded newest-first repository_artifacts page of registered Artifact descriptors with local-first access metadata, current Conversation context, newest 10 Turn headers with only the active Turn hydrated to its latest 20 compact log rows, and non-empty live execution awareness. Older registered Artifacts are paged directly with top-level query_history(scope=repository, view=artifacts); no discover_tools step or Prompt/Log hydration is required. Prefer local_path/local_url on the current Runner and use online_url only for remote access. Raw host conversation identifiers are never stored or exposed. Conversation identity persists independently of leases. Generic hosts must explicitly reuse conversation_id; ChatGPT uses host metadata, never a model-copied session identifier. On every open, repository-owned .developer/PROJECT_POLICY.md is read afresh and supplied as advisory repository policy alongside configured project instructions; it does not override system or developer instructions. An explicit branch uses a stable exclusive linked-worktree Workspace; different branches may work concurrently. Project policy and Shrimp remain shared; Turn/Handoff/history are Workspace-scoped. Missing branches require base_ref; no implicit Git integration or deployment occurs. Git is available for source work. Developer manages Git credentials. Repository Git rules are supplied automatically. Use publish_current_branch for the assigned branch and GitHub MCP for GitHub services/Actions; gh is not required.",
+    "description": "Open one already-registered repository on an explicitly selected Runner and start exactly one Turn for this user interaction. The calling model MUST explicitly copy the current user message into user_prompt; ChatGPT does not supply it automatically. user_prompt is the sole product-level prompt ingress and is persisted immediately in the repository-scoped Conversation before any tool action. The response returns the current Handoff once, a bounded newest-first repository_artifacts page of registered Artifact descriptors with local-first access metadata, current Conversation context, newest 10 Turn headers with only the active Turn hydrated to its latest 20 compact log rows, and non-empty live execution awareness. Older registered Artifacts are paged directly with top-level query_history(scope=repository, view=artifacts); no discover_tools step or Prompt/Log hydration is required. Prefer local_path/local_url on the current Runner and use online_url only for remote access. Raw host conversation identifiers are never stored or exposed. Conversation identity persists independently of leases. Generic hosts must explicitly reuse conversation_id; ChatGPT uses host metadata, never a model-copied session identifier. On every open, repository-owned .developer/PROJECT_POLICY.md is read afresh and supplied as advisory repository policy alongside configured project instructions; it does not override system or developer instructions. An explicit branch uses a stable exclusive linked-worktree Workspace; different branches may work concurrently. Project policy and Shrimp remain shared; Turn/Handoff/history are Workspace-scoped. A continuing Conversation resumes its assigned Workspace when branch is omitted. Creating or reassigning a branch requires explicit owner authorization via authorize_branch_change. Missing branches require base_ref; no implicit Git integration or deployment occurs. Git is available for source work. Developer manages Git credentials. Repository Git rules are supplied automatically. Use publish_current_branch for the assigned branch and GitHub MCP for GitHub services/Actions; gh is not required.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "authorize_branch_change": {
+          "description": "Set true only when the current owner request explicitly authorizes creating, switching or reassigning the Conversation branch. Omit for automatic continuation. take_over transfers lease ownership only.",
+          "type": "boolean"
+        },
         "base_ref": {
-          "description": "Explicit base for a missing local branch, validated against repository Git rules. Required only for creation; rejected for an existing local branch. No implicit fetch or guessed base.",
+          "description": "Explicit base for an owner-authorized missing local branch. Requires authorize_branch_change=true; rejected for an existing branch. No implicit fetch or guessed base.",
           "maxLength": 1024,
           "minLength": 1,
           "type": "string"
         },
         "branch": {
-          "description": "Optional exact local branch for an isolated, branch-bound Workspace. Repository Git rules apply. Never switch branches inside that Workspace. Omit to retain the existing repository-open behavior.",
+          "description": "Optional exact local branch. Omit to resume this Conversation's assigned Workspace automatically. A new Conversation without branch retains legacy repository opening. Repository Git rules apply; never switch branches inside a bound Workspace.",
           "maxLength": 255,
           "minLength": 1,
           "type": "string"
@@ -5169,7 +5173,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Browse repository Conversations, Turn evidence, and registered Artifacts lazily. Select conversation_id to inspect prior chats. With turn_id, view selects prompt, logs, artifacts or final_state independently and preserves per-Turn artifact_cursor pagination. Without turn_id, scope=repository plus view=artifacts returns a flat repository_artifacts page directly from the existing Artifact history authority using cursor plus artifact_limit; it does not hydrate Prompt/Log bodies and requires no discover_tools step. Prefer local_path/local_url on the current Runner; online_url is secondary remote access. view=conversations returns descriptor pages only.",
+    "description": "Use scope=repository for unified newest-first headers across all Project branches; optional branch filters before pagination. Browse repository Conversations, Turn evidence, and registered Artifacts lazily. Select conversation_id to inspect prior chats. With turn_id, view selects prompt, logs, artifacts or final_state independently and preserves per-Turn artifact_cursor pagination. Without turn_id, scope=repository plus view=artifacts returns a flat repository_artifacts page directly from the existing Artifact history authority using cursor plus artifact_limit; it does not hydrate Prompt/Log bodies and requires no discover_tools step. Prefer local_path/local_url on the current Runner; online_url is secondary remote access. view=conversations returns descriptor pages only.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -5182,6 +5186,11 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
           "maximum": 20,
           "minimum": 1,
           "type": "integer"
+        },
+        "branch": {
+          "description": "Optional exact branch filter over unified repository Turn headers, applied before pagination. Omit for all branches.",
+          "minLength": 1,
+          "type": "string"
         },
         "conversation_id": {
           "description": "Select any existing Conversation in the leased repository; omitted selects the current host Conversation.",
@@ -11721,6 +11730,8 @@ impl OpenEphemeralWorkspaceOutput {
 #[serde(deny_unknown_fields)]
 pub struct OpenRepositoryInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorize_branch_change: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
@@ -12262,6 +12273,8 @@ pub struct QueryHistoryInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_limit: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
@@ -12297,6 +12310,11 @@ impl QueryHistoryInput {
                 "{} must have at least 1 character(s)",
                 "artifact_cursor"
             ));
+        }
+        if let Some(value0) = self.branch.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "branch"));
         }
         if let Some(value0) = self.conversation_id.as_ref()
             && value0.chars().count() < 1

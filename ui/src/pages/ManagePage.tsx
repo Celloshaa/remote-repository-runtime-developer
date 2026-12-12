@@ -86,13 +86,27 @@ function RepositoriesView(props: { store: AppStore }): JSX.Element {
         <section class="rr-return-work" aria-label="Active work">
           <div class="rr-settings-group__intro">
             <h2>Active work</h2>
-            <p>Current unfinished work only. Developer shows at most one active context for each repository; older sessions remain in repository history.</p>
+            <p>Live Turns grouped by repository. Open a Turn to follow its conversation, evidence and logs.</p>
           </div>
           <For each={state.activeSessions}>{session => {
             const path = () => state.projects?.find(project => project.name === session.project)?.working_dirs[0];
-            return <article class="rr-work-row"><Icon name="repositories" /><div><strong>{session.project}</strong><p>{session.execution_label}</p><Show when={session.active_turns?.length}><p>{session.active_turns?.map(turn => `${turn.branch ?? "Repository"} · ${turn.state}`).join(" / ")}</p></Show><Show when={session.next_action}><span>Next: {session.next_action}</span></Show></div>
-              <Badge tone={session.running ? 'warn' : 'neutral'}>{session.running ? 'Working' : session.deferred ? 'Background work' : 'Ready to continue'}</Badge>
-              <Button disabled={!path()} onClick={() => props.store.navigate('console', path(), true, {session:session.session_id})}>Open console</Button>
+            return <article class="rr-active-project">
+              <header class="rr-active-project__header">
+                <Icon name="repositories" />
+                <div><strong>{session.project}</strong><p>{session.execution_label}</p></div>
+                <Badge>{session.active_turns?.length ?? 0} open Turns</Badge>
+                <Button disabled={!path()} onClick={() => props.store.navigate('console', path(), true, {turn: ''})}>Open console</Button>
+              </header>
+              <ul class="rr-active-turns" aria-label={`${session.project} active Turns`}>
+                <For each={session.active_turns}>{turn => <li class="rr-active-turn">
+                  <div class="rr-active-turn__copy">
+                    <span class="rr-active-turn__branch">{turn.branch ?? 'Repository workspace'}</span>
+                    <strong>{turn.title}</strong>
+                  </div>
+                  <Badge tone={turn.state === 'running' ? 'warn' : 'neutral'}>{turn.state === 'running' ? 'Working' : turn.state === 'deferred' ? 'Background job' : 'Idle · Turn open'}</Badge>
+                  <Button disabled={!path() || !turn.turn_id} onClick={() => props.store.navigate('console', path(), true, {session: turn.session_id, conversation: turn.session_id, turn: turn.turn_id ?? ''})}>Open Turn</Button>
+                </li>}</For>
+              </ul>
             </article>;
           }}</For>
         </section>
