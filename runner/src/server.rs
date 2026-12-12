@@ -2340,18 +2340,21 @@ async fn owner_guidance_send_route(runner: &Runner, request: Request<Incoming>) 
         let project = values.get("project").context("Guidance requires project")?;
         let conversation = values.get("conversation_id").context("Guidance requires conversation_id")?;
         let turn = values.get("turn_id").context("Guidance requires turn_id")?;
-        let (lease, session) = resolve_owner_live_turn(runner, project, conversation, turn)?;
+        // The durable active Turn owns the request, even if its model/Runner
+        // connection has stopped. A live lease is only needed to wake observers.
+        let root = crate::native::owner_history_repository(runner, project, Some(conversation), Some(turn), None)?;
+        let (live, _) = owner_live_turn_state(runner, project, conversation, turn)?;
         let bytes = Limited::new(request.into_body(), OWNER_CAPABILITY_BODY_LIMIT).collect().await
             .map_err(|error| anyhow::anyhow!("Guidance request body could not be read: {error}"))?.to_bytes();
         let input: OwnerGuidanceInput = serde_json::from_slice(&bytes)?;
-        let history = crate::repository_history::RepositoryHistory::open(&runner.config_dir, &lease.canonical_repository)?;
+        let history = crate::repository_history::RepositoryHistory::open(&runner.config_dir, &root)?;
         let record = if let Some(reply_to) = input.reply_to.as_deref() {
             if input.close_after_response { anyhow::bail!("close_after_response is only valid for owner-to-model Guidance"); }
             history.reply_to_owner_input_request(conversation, turn, reply_to, &input.owner_text, crate::activity::now())?
         } else {
             history.append_guidance(conversation, turn, &input.owner_text, input.close_after_response, crate::activity::now())?
         };
-        session.changed.notify_waiters();
+        if let Some((_, session)) = live { session.changed.notify_waiters(); }
         Ok::<_, anyhow::Error>(json!({"message":record}))
     }.await;
     match result {
@@ -4199,6 +4202,44 @@ mod tests {
         assert_eq!(history.guidance(&turn.turn_id).unwrap()[0].delivered_event_id.as_deref(),Some("exact-result"));
         assert_eq!(crate::native::result_guidance(&runner,Some(&correlation)).unwrap(), Some(guidance));
         drop(history);drop(runner);std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn live_guidance_owner_reply_survives_without_live_model_lease() {
+        let root = std::env::temp_dir().join(format!("guidance-owner-reply-{}", uuid::Uuid::new_v4()));
+        let repository = root.join("repository");
+        std::fs::create_dir_all(&repository).unwrap();
+        std::fs::write(root.join("runtime.json"), serde_json::to_vec(&json!({"projects":{"Fixture":{"repository":repository}}})).unwrap()).unwrap();
+        let history = crate::repository_history::RepositoryHistory::open(&root, &repository).unwrap();
+        history.ensure_conversation("chat", 1, "fixture").unwrap();
+        let (turn, _) = history.ensure_turn("chat", Some("host"), Some(b"work"), 2, None).unwrap();
+        history.append_review_with_owner_input_requests("chat", crate::repository_history::AutoLogItemWrite {
+            item_id: "review:question", turn_id: &turn.turn_id, occurred_at: 3,
+            kind: "review", tool: None, summary: "Need owner input", status: Some("success"),
+            request_preview: None, result_preview: None, detail: None,
+        }, &["Which option should I use?"]).unwrap();
+        let request = history.guidance(&turn.turn_id).unwrap().remove(0);
+        let runner = protocol_test_runner_at(root.clone());
+        assert!(runner.leases.live_leases().is_empty());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/r/test/history?project=Fixture&action=guidance&conversation_id=chat&turn_id={}", listener.local_addr().unwrap(), turn.turn_id);
+        let shutdown = CancellationToken::new();
+        let task = tokio::spawn(accept(listener, runner, shutdown.clone()));
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let body = json!({"owner_text":"Use option A", "reply_to":request.guidance_id, "close_after_response":false});
+        let foreign = client.post(&url).header("Origin", "https://foreign.test").json(&body).send().await.unwrap();
+        assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
+        let response = client.post(&url).json(&body).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{}", response.text().await.unwrap());
+        assert_eq!(history.guidance(&turn.turn_id).unwrap()[0].answer_text.as_deref(), Some("Use option A"));
+        assert_eq!(client.post(&url).json(&body).send().await.unwrap().status(), StatusCode::BAD_REQUEST);
+        let (resumed, created) = history.ensure_turn("chat", Some("resume"), Some(b"continue"), 4, None).unwrap();
+        assert!(!created);
+        assert_eq!(resumed.turn_id, turn.turn_id);
+        assert!(history.deliver_owner_responses(&turn.turn_id, "next-result").unwrap().is_some());
+        shutdown.cancel();
+        task.await.unwrap().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

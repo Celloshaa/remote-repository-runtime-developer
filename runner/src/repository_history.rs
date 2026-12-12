@@ -1191,7 +1191,9 @@ impl RepositoryHistory {
             }
             let waiting: bool = transaction.query_row(
                 "SELECT EXISTS(SELECT 1 FROM turn_guidance WHERE turn_id=?1
-                 AND direction='model_to_owner' AND answer_text IS NULL)",
+                 AND direction='model_to_owner' AND answer_text IS NULL)
+                 AND NOT EXISTS(SELECT 1 FROM turn_guidance WHERE turn_id=?1
+                 AND direction='owner_to_model' AND close_after_response=1 AND answer_text IS NOT NULL)",
                 [turn_id], |row| row.get(0),
             )?;
             if waiting {
@@ -3163,6 +3165,19 @@ mod tests {
         assert_eq!(history.turn("chat", &turn.turn_id).unwrap().unwrap().status, "interrupted");
         assert!(history.reply_to_owner_input_request("chat", &turn.turn_id,
             &history.guidance(&turn.turn_id).unwrap()[0].guidance_id, "too late", 5).is_err());
+        let (second, _) = history.ensure_turn("chat", Some("second-host"), Some(b"second task"), 6, None).unwrap();
+        history.append_review_with_owner_input_requests("chat", AutoLogItemWrite {
+            item_id: "review:second-question", turn_id: &second.turn_id, occurred_at: 7,
+            kind: "review", tool: None, summary: "Need owner input", status: Some("success"),
+            request_preview: None, result_preview: None, detail: None,
+        }, &["Please confirm"]).unwrap();
+        let stop = history.append_guidance("chat", &second.turn_id, "Stop after responding", true, 8).unwrap();
+        history.deliver_guidance(&second.turn_id, "stop-result").unwrap();
+        history.answer_guidance(&second.turn_id, "stop-result", &json!({"turn_finalization":"close", "guidance_answers":[{
+            "guidance_id":stop.guidance_id,"answer":"Stopping as requested"
+        }]}), 9).unwrap();
+        assert!(history.finalize_model_turn("chat", &second.turn_id, 10, "completed", None, "finalize_turn").unwrap().is_none());
+        assert_eq!(history.turn("chat", &second.turn_id).unwrap().unwrap().status, "completed");
         fs::remove_dir_all(root).unwrap();
     }
 

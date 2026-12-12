@@ -4687,7 +4687,7 @@ for line in sys.stdin:
         }));
         last_link = history.latest_log_item_id(turn).unwrap();
         let a = history.append_guidance(&work.id, turn, "A", false, crate::activity::now()).unwrap();
-        let b = history.append_guidance(&work.id, turn, "B", true, crate::activity::now()).unwrap();
+        let b = history.append_guidance(&work.id, turn, "B", false, crate::activity::now()).unwrap();
         let mut final_args = json!({
             "lease":token,"turn_id":turn,"work_session":session,"handoff_delta":{},"next_action":"Acceptance complete",
             "outcome":"completed","final_summary":"Workspace acceptance complete",
@@ -4715,7 +4715,7 @@ for line in sys.stdin:
         assert_eq!(batch["thread"].as_array().unwrap().len(), 2);
         assert_eq!(batch["thread"][0]["id"], a.guidance_id);
         assert_eq!(batch["thread"][1]["id"], b.guidance_id);
-        assert_eq!(batch["close_after_response"], true);
+        assert_eq!(batch["close_after_response"], false);
         final_args["review_of"] = json!(event);
         let (missing_answers, retry_correlation) = finalize(final_args.clone()).await;
         assert_eq!(missing_answers["isError"], true);
