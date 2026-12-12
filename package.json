@@ -16,5 +16,5 @@
     "dev:ui": "pnpm --filter repository-runtime-ui dev"
   },
   "type": "module",
-  "version": "2.5.21"
+  "version": "2.5.22"
 }
