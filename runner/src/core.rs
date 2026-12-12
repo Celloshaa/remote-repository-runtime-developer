@@ -386,6 +386,9 @@ mod tests {
         assert!(instructions.contains("Continue independent work while waiting"));
         assert!(instructions.contains("Do not send a final answer or finalize merely to request input"));
         assert!(instructions.contains("discover_tools"));
+        assert!(instructions.contains("manage_projects create"));
+        assert!(instructions.contains("GitHub MCP, not Browser"));
+        assert!(instructions.contains("gh not required"));
         assert!(
             instructions.contains("register it with manage_artifacts before Turn finalization")
         );

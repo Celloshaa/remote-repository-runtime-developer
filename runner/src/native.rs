@@ -983,7 +983,7 @@ fn open_ephemeral_workspace_output(
         Err(failure) => return core_failure(failure),
     };
     let instructions = format!(
-        "{}\n\n{}.\n\nWorkspace: durable ephemeral {}. Lease capabilities: {}. Use invoke with the returned lease, turn_id and work_session to discover and run tools. Begin each new user interaction by reopening this workspace with its workspace identity and exact user_prompt. Finalize the Turn before answering; close_repository releases the workspace lease.",
+        "{}\n\n{}.\n\nWorkspace: durable ephemeral {}. Lease capabilities: {}. Use invoke with the returned lease, turn_id and work_session to discover and run tools. Open a Turn for a new task using this workspace identity and exact user_prompt. Ask every owner question through review.owner_input_requests; owner replies continue this same Turn. Continue independent work while waiting, without polling or a deadline. Finalize only terminal work after owner input is resolved; close_repository releases the workspace lease.",
         crate::engineering::bootstrap_instructions(
             &lease.project_instructions,
             &lease.runtime.skill_text("efficient-continuous-delivery")?,
