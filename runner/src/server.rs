@@ -627,6 +627,13 @@ fn duplicate_stream(stream: TcpStream) -> std::io::Result<(TcpStream, TcpStream)
     ))
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn owner_preview_roots(config: &std::path::Path, project: &str) -> Result<std::collections::BTreeSet<PathBuf>> {
+    let resolved = crate::core::resolve_repository(config, project)?;
+    Ok(crate::workspace::project_roots(config, project, &resolved.canonical_repository)?
+        .into_iter().map(|(root, _)| root).collect())
+}
+
 /// Instance MCP, owner Activity and local version only; no embedded SPA.
 async fn route(
     runner: Arc<Runner>,
@@ -677,17 +684,25 @@ async fn route(
             url.query_pairs()
                 .find_map(|(key, value)| (key == "project").then(|| value.into_owned()))
         });
-        let repository = match project {
-            Some(project) => match crate::core::resolve_repository(&runner.config_dir, &project) {
-                Ok(resolved) => Some(resolved.canonical_repository),
+        let roots = match project.as_deref() {
+            Some(project) => match owner_preview_roots(&runner.config_dir, project) {
+                Ok(roots) => Some(roots),
                 Err(_) => return not_found(),
             },
             None => None,
         };
-        return match crate::preview::list(&runner.config_dir, repository.as_deref(), cancellation)
-            .await
-        {
-            Ok(value) => json_response(StatusCode::OK, &value),
+        // Owner navigation is Project-wide; native lease Preview remains Workspace-scoped.
+        return match crate::preview::list(&runner.config_dir, None, cancellation).await {
+            Ok(mut value) => {
+                if let Some(roots) = roots
+                    && let Some(previews) = value["previews"].as_array_mut()
+                {
+                    previews.retain(|preview| preview["id"].as_str()
+                        .is_some_and(|id| crate::preview::belongs_to_repositories(id, &roots)));
+                    value.as_object_mut().expect("Preview inventory is an object").remove("primary_url");
+                }
+                json_response(StatusCode::OK, &value)
+            },
             Err(error) => json_response(
                 StatusCode::SERVICE_UNAVAILABLE,
                 &json!({"error":error.to_string()}),

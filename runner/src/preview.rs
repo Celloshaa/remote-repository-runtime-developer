@@ -609,6 +609,11 @@ pub(crate) async fn ensure_static_file(
     }).await.context("Static Preview did not become ready")??;
     Ok(result)
 }
+pub(crate) fn belongs_to_repositories(id: &str, roots: &BTreeSet<PathBuf>) -> bool {
+    registry().lock().unwrap_or_else(|p| p.into_inner()).get(id)
+        .is_some_and(|registration| roots.contains(&registration.listener.repository))
+}
+
 pub(crate) async fn list(
     config: &Path,
     repository: Option<&Path>,
@@ -1179,6 +1184,10 @@ mod tests {
         let external = root.join("external");
         git(&["worktree", "add", "-b", "external-fixture", external.to_str().unwrap(), "fixture-base"]);
         let roots = listener_roots(&root, None).unwrap();
+        assert_eq!(crate::server::owner_preview_roots(&root, "Fixture").unwrap(),
+            BTreeSet::from([repository.clone(), branch.root.clone()]));
+        assert!(!crate::server::owner_preview_roots(&root, "Fixture").unwrap().contains(&external));
+        assert!(crate::server::owner_preview_roots(&root, "Unknown").is_err());
         assert_eq!(roots, BTreeSet::from([repository, branch.root.clone()]));
         assert_eq!(listener_roots(&root, Some(&branch.root)).unwrap(), BTreeSet::from([branch.root]));
         std::fs::remove_dir_all(root).unwrap();
@@ -1372,6 +1381,9 @@ mod tests {
         };
         let id = assign_id(&a, true);
         assert_eq!(id, assign_id(&a, true));
+        assert!(belongs_to_repositories(&id, &BTreeSet::from([a.repository.clone()])));
+        assert!(!belongs_to_repositories(&id, &BTreeSet::from([a.repository.join("unrelated")])));
+        assert!(!belongs_to_repositories("unknown", &BTreeSet::from([a.repository.clone()])));
         assert_eq!(preview_state(&id), Some("open"));
         set_preview_open(&id, false).unwrap();
 

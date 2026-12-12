@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { GuidanceConversation, relativeAge } from './GuidancePanel';
+import { repositoryStatus } from '../../api/projects';
 import { artifactContentUrl } from '../../api/artifacts';
 import type {
   JsonObject,
@@ -138,6 +139,33 @@ export function ConsolePanel(props: Props) {
 
   const repository = () => state.historyRepository;
   const turns = () => repository()?.history.turns ?? [];
+  const [availableBranches, setAvailableBranches] = createSignal<string[]>([]);
+  const [branchListError, setBranchListError] = createSignal<string | null>(null);
+  const branchRepository = createMemo(() => repository() && state.selectedRunner
+    ? `${state.selectedRunner}\0${repository()!.project}` : '');
+  const branchOptions = createMemo(() => [...new Set([
+    ...availableBranches(), state.historyBranch,
+    ...turns().map(turn => metaString(turn.metadata, 'git_branch') ?? ''),
+  ].filter(Boolean))].sort((a, b) => a.localeCompare(b)));
+  async function refreshBranches(): Promise<void> {
+    const identity = branchRepository();
+    if (!identity) return;
+    const [runner, project] = identity.split('\0');
+    try {
+      const status = await repositoryStatus(runner, project);
+      if (identity !== branchRepository()) return;
+      setAvailableBranches(status.branches.map(branch => branch.name));
+      setBranchListError(null);
+    } catch (error) {
+      if (identity === branchRepository()) setBranchListError(error instanceof Error ? error.message : 'Branch list unavailable.');
+    }
+  }
+  createEffect(() => {
+    const identity = branchRepository();
+    setAvailableBranches([]);
+    setBranchListError(null);
+    if (identity) void refreshBranches();
+  });
   const totalTurns = () => turns().length;
   const pageTurns = createMemo(() => turns().slice(page() * 10, page() * 10 + 10));
   // History refresh replaces snapshots, but the focused composer belongs to the Turn ID.
@@ -401,11 +429,18 @@ export function ConsolePanel(props: Props) {
             <div class="bar">
               <div>
                 <h2 id="console-heading">Console</h2>
-                <span class="sub">{opened().project} · {turns().filter(turn => turn.status === 'active').length} active Turns · all branches</span>
+                <span class="sub">{opened().project} · {turns().filter(turn => turn.status === 'active').length} open Turns in this view · {state.historyBranch || 'All branches'}</span>
               </div>
               <div class="console-actions">
-                <form onSubmit={event => {event.preventDefault(); const data = new FormData(event.currentTarget); void props.store.filterRepositoryHistory(String(data.get("branch") ?? ""));}}><label>Branch <input name="branch" placeholder="All branches" value={state.historyBranch} aria-label="Filter history by branch" /></label><button type="submit" disabled={state.historyLoading}>Filter</button></form>
-                {pager()}
+                <label class="console-branch-filter"><span>Branch</span>
+                  <select value={state.historyBranch} aria-label="Filter history by branch" disabled={state.historyLoading}
+                    onFocus={() => void refreshBranches()}
+                    onChange={event => void props.store.filterRepositoryHistory(event.currentTarget.value)}>
+                    <option value="">All branches</option>
+                    <For each={branchOptions()}>{branch => <option value={branch}>{branch}</option>}</For>
+                  </select>
+                </label>
+                <Show when={branchListError()}>{message => <span class="console-branch-error" role="status">{message()}</span>}</Show>
                 <details class="console-history-actions">
                   <summary>History actions</summary>
                   <div class="console-history-actions__body">
@@ -426,6 +461,7 @@ export function ConsolePanel(props: Props) {
                 </details>
               </div>
             </div>
+            <div class="console-list-toolbar"><span>Turn history · newest first</span>{pager()}</div>
 
             </Show>
 

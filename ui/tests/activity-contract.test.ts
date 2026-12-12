@@ -89,7 +89,7 @@ test('repository observability exposes Console v4 and one current Handoff withou
   assert.match(consoleSource, /User prompt/);
   assert.match(consoleSource, /Execution log/);
   assert.match(consoleSource, /View in Preview/);
-  assert.match(consoleSource, /active Turns · all branches/);
+  assert.match(consoleSource, /open Turns in this view/);
   assert.match(consoleSource, /Load 20 older · lazy/);
   assert.match(consoleSource, /Turn-scoped history/);
   assert.match(consoleSource, /state\.historyRepository/);
@@ -455,4 +455,18 @@ test('active work shows one Project with individually identifiable live branch T
   const css = readFileSync('ui/src/design/commercial.css', 'utf8');
   assert.match(css, /\.rr-active-turn__copy \{[^}]*min-width: 0;[^}]*overflow-wrap: anywhere;/);
   assert.match(css, /\.rr-active-turn > \.rr-button \{[^}]*min-height: 44px;/);
+});
+
+ test('Console branch selector uses existing repository status and immediate history filtering', () => {
+  const source = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
+  assert.match(source, /repositoryStatus\(runner, project\)/);
+  assert.match(source, /status\.branches\.map\(branch => branch\.name\)/);
+  assert.match(source, /<select value=\{state\.historyBranch\}/);
+  assert.match(source, /onChange=\{event => void props\.store\.filterRepositoryHistory\(event\.currentTarget\.value\)\}/);
+  assert.match(source, /<option value="">All branches<\/option>/);
+  assert.doesNotMatch(source, /<input name="branch"|<button[^>]*>Filter<\/button>/);
+  const css = readFileSync('ui/src/features/activity/observability.css', 'utf8');
+  assert.match(css, /console-list-toolbar/);
+  const controls = css.slice(css.indexOf('.console-oracle .console-history-actions__body{'), css.indexOf('.console-oracle .console-history-actions__body>div'));
+  assert.doesNotMatch(controls, /position:absolute|z-index/);
 });
