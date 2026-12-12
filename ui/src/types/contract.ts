@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: fce7cc76f0022c47efa9286570d68a95b3d3dc650620d65d13beac3f5ef33670
+// sha256: ee7a6753439a11c3c4c14f68f3b6e5d3fb90ae6c616664a3d17637c48403d75f
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "fce7cc76f0022c47efa9286570d68a95b3d3dc650620d65d13beac3f5ef33670";
+export const CONTRACT_SHA256 = "ee7a6753439a11c3c4c14f68f3b6e5d3fb90ae6c616664a3d17637c48403d75f";
 export const RELEASE_VERSION = "2.5.21";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
@@ -146,7 +146,7 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "fce7cc76f0022c47efa9286570d68a95b3d3dc650620d65d13beac3f5ef33670",
+        "contract_sha256": "ee7a6753439a11c3c4c14f68f3b6e5d3fb90ae6c616664a3d17637c48403d75f",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.21"
       }
