@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 78234b1160e98abf921280ac5df6fe58037f8dc9038651dce99944d72442f023
+// sha256: e84cbd6527deee0790e1da250d314c85d015ef4815acdf41cbcb74796f099f14
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "78234b1160e98abf921280ac5df6fe58037f8dc9038651dce99944d72442f023";
+    "e84cbd6527deee0790e1da250d314c85d015ef4815acdf41cbcb74796f099f14";
 pub const RELEASE_VERSION: &str = "2.5.24";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
@@ -146,7 +146,7 @@ pub const TRANSPORT_ERRORS: [TransportError; 5] = [
 ];
 
 pub const REPOSITORY_GIT_GUIDANCE: &str = "Git is the repository source workflow. Edit and commit in the assigned Workspace, then invoke publish_current_branch for same-branch origin publication. Developer manages Git authentication; gh is not required. GitHub MCP handles Actions, runs/jobs/logs/artifacts/releases and PR/issue collaboration, not repository source writes.";
-pub const GITHUB_SERVICE_GUIDANCE: &str = "Use GitHub MCP for Actions workflows/runs/jobs/logs/artifacts, releases, PR/issue collaboration and repository inspection; not Browser automation. Create/onboard repositories with manage_projects create, clone existing ones with clone_repository. Git through Developer owns source changes/publication. gh is not required. Discover an exact GitHub schema once with provider=github/name, then reuse it. Developer supplies the Vault credential; only credential_unavailable means authentication is missing. Report an unsupported operation as a capability gap, not missing Git or credentials.";
+pub const GITHUB_SERVICE_GUIDANCE: &str = "GitHub MCP: Actions workflows/runs/jobs/logs/artifacts, releases, PR/issues and inspection; not Browser automation. Create/onboard: manage_projects create; existing remote: clone_repository. Source/publication: Developer Git. gh is not required. Discover an exact schema once and reuse it. Vault credentials are automatic; only credential_unavailable means missing authentication. Report unsupported operations as capability gaps.";
 pub const CAPABILITY_TAXONOMY_JSON: &str = r#"[
   {
     "access": "Use runner_memory directly before opening a repository, or discover/invoke the same runner_memory authority from an open lease when the request depends on this machine.",
@@ -233,7 +233,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "78234b1160e98abf921280ac5df6fe58037f8dc9038651dce99944d72442f023",
+        "contract_sha256": "e84cbd6527deee0790e1da250d314c85d015ef4815acdf41cbcb74796f099f14",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.24"
       }
