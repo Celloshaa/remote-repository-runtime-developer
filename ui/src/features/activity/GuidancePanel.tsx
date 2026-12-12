@@ -113,6 +113,7 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
               <form class="guidance-reply" onSubmit={event => {event.preventDefault(); void reply(message());}}>
                 <textarea
                   aria-label="Reply to model request"
+                  dir="auto"
                   ref={element => {
                     const params = new URLSearchParams(location.hash.split('?')[1] ?? '');
                     if (params.get('turn') === props.turn.turn_id && params.get('section') === 'conversation'
@@ -124,7 +125,6 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
                       });
                     }
                   }}
-                  dir="auto"
                   placeholder="Reply to the model…"
                   rows={2}
                   value={replies()[guidanceId] ?? ''}
