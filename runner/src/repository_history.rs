@@ -530,7 +530,9 @@ impl RepositoryHistory {
              WHERE conversation_id=?1 AND status='active' AND deleted_at IS NULL
                AND EXISTS(SELECT 1 FROM turn_guidance g WHERE g.turn_id=t.turn_id
                    AND direction='model_to_owner'
-                   AND (answer_text IS NULL OR delivered_event_id IS NULL))
+                   AND (answer_text IS NULL OR delivered_event_id IS NULL
+                       OR NOT EXISTS(SELECT 1 FROM log_items r
+                           WHERE r.item_id='review:' || g.delivered_event_id AND r.status='success')))
              ORDER BY ordinal DESC LIMIT 1",
             [conversation_id], turn_record,
         ).optional()?;
@@ -564,7 +566,9 @@ impl RepositoryHistory {
             "SELECT EXISTS(SELECT 1 FROM turns t JOIN turn_guidance g USING(turn_id)
              WHERE t.status='active' AND t.deleted_at IS NULL
                AND g.direction='model_to_owner'
-               AND (g.answer_text IS NULL OR g.delivered_event_id IS NULL))",
+               AND (g.answer_text IS NULL OR g.delivered_event_id IS NULL
+                   OR NOT EXISTS(SELECT 1 FROM log_items r
+                       WHERE r.item_id='review:' || g.delivered_event_id AND r.status='success')))",
             [], |row| row.get(0),
         )?;
         if waiting_elsewhere {
@@ -3146,6 +3150,9 @@ mod tests {
         assert_eq!(history.turn("chat", &turn.turn_id).unwrap().unwrap().status, "active");
         let response = history.claimed_owner_responses(&turn.turn_id, &event).unwrap().unwrap();
         assert!(response.to_string().contains("Use option A"));
+        let (after_delivery, created) = history.ensure_turn("chat", Some("host-resumes-after-delivery"), Some(b"continue"), 100_007, None).unwrap();
+        assert!(!created);
+        assert_eq!(after_delivery.turn_id, turn.turn_id);
         assert!(history.finalize_model_turn("chat", &turn.turn_id, 100_007, "completed", None, "finalize_turn").unwrap().is_none());
         assert_eq!(history.turn("chat", &turn.turn_id).unwrap().unwrap().status, "completed");
         fs::remove_dir_all(root).unwrap();
