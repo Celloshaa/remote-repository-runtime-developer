@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: b69d8d835c86a45b9e9a6107faf5afc4991634d16dfb9bc9602f3477522616a8
+// sha256: 1806b027ffd1f0445319fc148735fa49c1ee238a27d4142b825e22f94f32b132
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,14 +8,14 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "b69d8d835c86a45b9e9a6107faf5afc4991634d16dfb9bc9602f3477522616a8";
-export const RELEASE_VERSION = "2.5.23";
+export const CONTRACT_SHA256 = "1806b027ffd1f0445319fc148735fa49c1ee238a27d4142b825e22f94f32b132";
+export const RELEASE_VERSION = "2.5.24";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
 export const CONTRACT_HEADER = 'X-Developer-Contract-Sha256';
 export const SERVER_NAME = "repository-runtime";
 export const SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo";
-export const SERVER_INFO = {"name":"repository-runtime","version":"2.5.23"} as const;
+export const SERVER_INFO = {"name":"repository-runtime","version":"2.5.24"} as const;
 export const REQUEST_META_KEYS = ["io.modelcontextprotocol/protocolVersion","io.modelcontextprotocol/clientCapabilities"] as const;
 export const SLUG_PATTERN = "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$";
 export const RESULT_TYPE_COMPLETE = "complete";
@@ -138,7 +138,7 @@ export const SERVER_DISCOVER_RESULT = {
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "2.5.23"
+      "version": "2.5.24"
     }
   },
   "cacheScope": "private",
@@ -146,14 +146,14 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "b69d8d835c86a45b9e9a6107faf5afc4991634d16dfb9bc9602f3477522616a8",
+        "contract_sha256": "1806b027ffd1f0445319fc148735fa49c1ee238a27d4142b825e22f94f32b132",
         "mcp_revision": "2026-07-28",
-        "release_version": "2.5.23"
+        "release_version": "2.5.24"
       }
     },
     "tools": {}
   },
-  "instructions": "An active Developer Turn is a continuous working session. Use review.owner_input_requests. Owner replies continue the same Turn. Continue independent work while waiting. Do not send a final answer or finalize merely to request input. Developer is local-first. Use discover_tools; search runner_memory. Use exact user_prompt/interaction_id/turn_id. close_repository releases. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files: register it with manage_artifacts before Turn finalization using exact live lease/work_session/turn_id; not source/tests/config/cache/temp. Outputs: use local_url/online_url without Preview. get_preview(path): explicit interactive HTML/site only; external hosting only if requested. Finalize/close never publish Git. Review Handoff and Onboarding every Turn; read fully in each new conversation. Reviews explain progress, evidence and next action. Turn jobs stop on Turn completion; deploy services through their existing lifecycle. Live jobs do not lock unrelated work.",
+  "instructions": "An active Developer Turn is a continuous working session. You MUST ask all owner questions, clarifications and approvals through review.owner_input_requests in Live Guidance, never by ending the host chat. Owner replies continue the same Turn. Pending requests keep the Turn and its resources active without a waiting deadline; only explicit owner cancellation/takeover ends waiting work. Continue independent work while waiting. Do not send a final answer or finalize merely to request input. Developer is local-first. Use discover_tools; search runner_memory. Use exact user_prompt/interaction_id/turn_id. close_repository releases. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files: register it with manage_artifacts before Turn finalization using exact live lease/work_session/turn_id; not source/tests/config/cache/temp. Outputs: use local_url/online_url without Preview. get_preview(path): explicit interactive HTML/site only; external hosting only if requested. Finalize/close never publish Git. Review Handoff and Onboarding every Turn; read fully in each new conversation. Reviews explain progress, evidence and next action. Turn jobs stop on Turn completion; deploy services through their existing lifecycle. Live jobs do not lock unrelated work.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -4424,7 +4424,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Open one already-registered repository on an explicitly selected Runner and start exactly one Turn for this user interaction. The calling model MUST explicitly copy the current user message into user_prompt; ChatGPT does not supply it automatically. user_prompt is the sole product-level prompt ingress and is persisted immediately in the repository-scoped Conversation before any tool action. The response returns the current Handoff once, a bounded newest-first repository_artifacts page of registered Artifact descriptors with local-first access metadata, current Conversation context, newest 10 Turn headers with only the active Turn hydrated to its latest 20 compact log rows, and non-empty live execution awareness. Older registered Artifacts are paged directly with top-level query_history(scope=repository, view=artifacts); no discover_tools step or Prompt/Log hydration is required. Prefer local_path/local_url on the current Runner and use online_url only for remote access. Raw host conversation identifiers are never stored or exposed. Conversation identity persists independently of leases. Generic hosts must explicitly reuse conversation_id; ChatGPT uses host metadata, never a model-copied session identifier. On every open, repository-owned .developer/PROJECT_POLICY.md is read afresh and supplied as advisory repository policy alongside configured project instructions; it does not override system or developer instructions. An explicit branch uses a stable exclusive linked-worktree Workspace; different branches may work concurrently. Project policy and Shrimp remain shared; Turn/Handoff/history are Workspace-scoped. A continuing Conversation resumes its assigned Workspace when branch is omitted. Creating or reassigning a branch requires explicit owner authorization via authorize_branch_change. Missing branches require base_ref; no implicit Git integration or deployment occurs. Git is available for source work. Developer manages Git credentials. Repository Git rules are supplied automatically. Use publish_current_branch for the assigned branch and GitHub MCP for GitHub services/Actions; gh is not required.",
+    "description": "Open one already-registered repository on an explicitly selected Runner. Start a Turn for a new task; reopening the same Conversation while owner input is pending resumes its existing Turn and resources. Ask all owner questions through review.owner_input_requests in Live Guidance, never by ending the host chat. The calling model MUST explicitly copy the current user message into user_prompt; ChatGPT does not supply it automatically. user_prompt is the sole product-level prompt ingress and is persisted immediately in the repository-scoped Conversation before any tool action. The response returns the current Handoff once, a bounded newest-first repository_artifacts page of registered Artifact descriptors with local-first access metadata, current Conversation context, newest 10 Turn headers with only the active Turn hydrated to its latest 20 compact log rows, and non-empty live execution awareness. Older registered Artifacts are paged directly with top-level query_history(scope=repository, view=artifacts); no discover_tools step or Prompt/Log hydration is required. Prefer local_path/local_url on the current Runner and use online_url only for remote access. Raw host conversation identifiers are never stored or exposed. Conversation identity persists independently of leases. Generic hosts must explicitly reuse conversation_id; ChatGPT uses host metadata, never a model-copied session identifier. On every open, repository-owned .developer/PROJECT_POLICY.md is read afresh and supplied as advisory repository policy alongside configured project instructions; it does not override system or developer instructions. An explicit branch uses a stable exclusive linked-worktree Workspace; different branches may work concurrently. Project policy and Shrimp remain shared; Turn/Handoff/history are Workspace-scoped. A continuing Conversation resumes its assigned Workspace when branch is omitted. Creating or reassigning a branch requires explicit owner authorization via authorize_branch_change. Missing branches require base_ref; no implicit Git integration or deployment occurs. Git is available for source work. Developer manages Git credentials. Repository Git rules are supplied automatically. Use publish_current_branch for the assigned branch and GitHub MCP for GitHub services/Actions; gh is not required.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -5911,7 +5911,7 @@ export const PUBLIC_TOOLS = [
               "type": "string"
             },
             "owner_input_requests": {
-              "description": "Use whenever the agent needs input from the owner during the active Turn. Each request is sent through the existing Live Guidance thread and replies continue the same Turn. Requests may be made repeatedly. Continue independent work while waiting whenever possible; wait when no useful work can proceed without the reply. Do not finalize the Turn merely because owner input is pending. Omit when no owner input is needed.",
+              "description": "Required route whenever you need owner input, clarification or approval during an active Turn: ask through review.owner_input_requests in Live Guidance. Do not ask by ending the host chat or opening another Turn. Owner replies continue this same Turn. Continue independent work; otherwise wait without polling or a deadline. Finalize/close is blocked while owner input is pending. Omit when no owner input is needed.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
@@ -6003,7 +6003,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "An active Developer Turn is a continuous working session. Keep it active while the task is in progress and communicate with the owner through Live Guidance. Do not send a final answer merely to request owner input. Finalize the current Developer Turn when work is complete, the owner stops it, or another terminal condition exists, before the final answer, recording outcome, final_summary, verification in review, handoff_delta and next_action. This is a semantic lifecycle operation only. It never stages, commits, pushes, selects branches, or publishes source or documents. Git operations are explicit model decisions governed by repository policy. Dirty or unpublished work, arbitrary branches, detached HEAD and missing upstream do not prevent finalization; record the actual outcome and preserve existing work. The repository lease stays available and the durable Conversation remains unchanged. Further work needs a new Turn via open_repository or open_ephemeral_workspace. Retry the same final state safely; conflicting finalization is rejected.",
+    "description": "An active Developer Turn is a continuous working session. Keep it active while the task is in progress and communicate with the owner through Live Guidance. You MUST ask through review.owner_input_requests in Live Guidance; do not send a final answer merely to request owner input. Normal finalize/close cannot end a Turn with unanswered owner requests or unconsumed owner replies. Finalize the current Developer Turn when work is complete, the owner stops it, or another terminal condition exists, before the final answer, recording outcome, final_summary, verification in review, handoff_delta and next_action. This is a semantic lifecycle operation only. It never stages, commits, pushes, selects branches, or publishes source or documents. Git operations are explicit model decisions governed by repository policy. Dirty or unpublished work, arbitrary branches, detached HEAD and missing upstream do not prevent finalization; record the actual outcome and preserve existing work. The repository lease stays available and the durable Conversation remains unchanged. Further work needs a new Turn via open_repository or open_ephemeral_workspace. Retry the same final state safely; conflicting finalization is rejected.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -6166,7 +6166,7 @@ export const PUBLIC_TOOLS = [
               "type": "string"
             },
             "owner_input_requests": {
-              "description": "Use whenever the agent needs input from the owner during the active Turn. Each request is sent through the existing Live Guidance thread and replies continue the same Turn. Requests may be made repeatedly. Continue independent work while waiting whenever possible; wait when no useful work can proceed without the reply. Do not finalize the Turn merely because owner input is pending. Omit when no owner input is needed.",
+              "description": "Required route whenever you need owner input, clarification or approval during an active Turn: ask through review.owner_input_requests in Live Guidance. Do not ask by ending the host chat or opening another Turn. Owner replies continue this same Turn. Continue independent work; otherwise wait without polling or a deadline. Finalize/close is blocked while owner input is pending. Omit when no owner input is needed.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
@@ -6305,7 +6305,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Mandatory terminal repository-work step before the assistant sends its final user-visible response: finalize the current Turn and close only the referenced repository lease ownership. This is a semantic lifecycle operation only. It never stages, commits, pushes, selects branches, or publishes source or documents. Git operations are explicit model decisions governed by repository policy. Dirty or unpublished work, arbitrary branches, detached HEAD and missing upstream do not prevent finalization; record the actual outcome and preserve existing work. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. When outcome is omitted, successful close records the Turn as completed. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success when an explicit non-success outcome is supplied. Finalizes an unfinished Turn and releases its execution lease; an already finalized Turn remains unchanged. Omitting outcome releases unfinished work as interrupted, never as proven completion. Conversation identity persists.",
+    "description": "Only after work is terminal and owner-input requests are resolved, mandatory repository-work step before the assistant sends its final user-visible response: finalize the current Turn and close only the referenced repository lease ownership. This is a semantic lifecycle operation only. It never stages, commits, pushes, selects branches, or publishes source or documents. Git operations are explicit model decisions governed by repository policy. Dirty or unpublished work, arbitrary branches, detached HEAD and missing upstream do not prevent finalization; record the actual outcome and preserve existing work. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. When outcome is omitted, successful close records the Turn as completed. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success when an explicit non-success outcome is supplied. Finalizes an unfinished Turn and releases its execution lease; an already finalized Turn remains unchanged. Omitting outcome releases unfinished work as interrupted, never as proven completion. Conversation identity persists.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -6468,7 +6468,7 @@ export const PUBLIC_TOOLS = [
               "type": "string"
             },
             "owner_input_requests": {
-              "description": "Use whenever the agent needs input from the owner during the active Turn. Each request is sent through the existing Live Guidance thread and replies continue the same Turn. Requests may be made repeatedly. Continue independent work while waiting whenever possible; wait when no useful work can proceed without the reply. Do not finalize the Turn merely because owner input is pending. Omit when no owner input is needed.",
+              "description": "Required route whenever you need owner input, clarification or approval during an active Turn: ask through review.owner_input_requests in Live Guidance. Do not ask by ending the host chat or opening another Turn. Owner replies continue this same Turn. Continue independent work; otherwise wait without polling or a deadline. Finalize/close is blocked while owner input is pending. Omit when no owner input is needed.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
@@ -9162,7 +9162,7 @@ export interface OwnerCapabilityMutationResponse {
 
 export type VersionResponseMcpRevision = "2026-07-28";
 
-export type VersionResponseReleaseVersion = "2.5.23";
+export type VersionResponseReleaseVersion = "2.5.24";
 
 export interface VersionResponse {
   "contract_sha256": string;

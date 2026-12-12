@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: b69d8d835c86a45b9e9a6107faf5afc4991634d16dfb9bc9602f3477522616a8
+// sha256: 1806b027ffd1f0445319fc148735fa49c1ee238a27d4142b825e22f94f32b132
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,8 +8,8 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "b69d8d835c86a45b9e9a6107faf5afc4991634d16dfb9bc9602f3477522616a8";
-export const RELEASE_VERSION = "2.5.23";
+export const CONTRACT_SHA256 = "1806b027ffd1f0445319fc148735fa49c1ee238a27d4142b825e22f94f32b132";
+export const RELEASE_VERSION = "2.5.24";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
 export const CONTRACT_HEADER = 'X-Developer-Contract-Sha256';
@@ -17,7 +17,7 @@ export const GITNEXUS_ACCEPTANCE_RELEASE = "1.6.12";
 export const NODE_BUILD_VERSION = "24.18.1";
 export const SERVER_NAME = "repository-runtime";
 export const SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo";
-export const SERVER_INFO = {"name":"repository-runtime","version":"2.5.23"} as const;
+export const SERVER_INFO = {"name":"repository-runtime","version":"2.5.24"} as const;
 export const REQUEST_META_KEYS = ["io.modelcontextprotocol/protocolVersion","io.modelcontextprotocol/clientCapabilities"] as const;
 export const SLUG_PATTERN = "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$";
 export const RESULT_TYPE_COMPLETE = "complete";
@@ -140,7 +140,7 @@ export const SERVER_DISCOVER_RESULT = {
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "2.5.23"
+      "version": "2.5.24"
     }
   },
   "cacheScope": "private",
@@ -148,14 +148,14 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "b69d8d835c86a45b9e9a6107faf5afc4991634d16dfb9bc9602f3477522616a8",
+        "contract_sha256": "1806b027ffd1f0445319fc148735fa49c1ee238a27d4142b825e22f94f32b132",
         "mcp_revision": "2026-07-28",
-        "release_version": "2.5.23"
+        "release_version": "2.5.24"
       }
     },
     "tools": {}
   },
-  "instructions": "An active Developer Turn is a continuous working session. Use review.owner_input_requests. Owner replies continue the same Turn. Continue independent work while waiting. Do not send a final answer or finalize merely to request input. Developer is local-first. Use discover_tools; search runner_memory. Use exact user_prompt/interaction_id/turn_id. close_repository releases. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files: register it with manage_artifacts before Turn finalization using exact live lease/work_session/turn_id; not source/tests/config/cache/temp. Outputs: use local_url/online_url without Preview. get_preview(path): explicit interactive HTML/site only; external hosting only if requested. Finalize/close never publish Git. Review Handoff and Onboarding every Turn; read fully in each new conversation. Reviews explain progress, evidence and next action. Turn jobs stop on Turn completion; deploy services through their existing lifecycle. Live jobs do not lock unrelated work.",
+  "instructions": "An active Developer Turn is a continuous working session. You MUST ask all owner questions, clarifications and approvals through review.owner_input_requests in Live Guidance, never by ending the host chat. Owner replies continue the same Turn. Pending requests keep the Turn and its resources active without a waiting deadline; only explicit owner cancellation/takeover ends waiting work. Continue independent work while waiting. Do not send a final answer or finalize merely to request input. Developer is local-first. Use discover_tools; search runner_memory. Use exact user_prompt/interaction_id/turn_id. close_repository releases. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files: register it with manage_artifacts before Turn finalization using exact live lease/work_session/turn_id; not source/tests/config/cache/temp. Outputs: use local_url/online_url without Preview. get_preview(path): explicit interactive HTML/site only; external hosting only if requested. Finalize/close never publish Git. Review Handoff and Onboarding every Turn; read fully in each new conversation. Reviews explain progress, evidence and next action. Turn jobs stop on Turn completion; deploy services through their existing lifecycle. Live jobs do not lock unrelated work.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -3059,7 +3059,7 @@ export interface OwnerCapabilityMutationResponse {
 
 export type VersionResponseMcpRevision = "2026-07-28";
 
-export type VersionResponseReleaseVersion = "2.5.23";
+export type VersionResponseReleaseVersion = "2.5.24";
 
 export interface VersionResponse {
   "contract_sha256": string;
