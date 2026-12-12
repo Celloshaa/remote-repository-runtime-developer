@@ -1,6 +1,6 @@
 import {For, Show, createEffect, createMemo, createSignal, onCleanup} from 'solid-js';
 import type {AppStore} from '../../app/store';
-import {closeBrowserTab, readPreviews, type Preview} from '../../api/previews';
+import {closeBrowserTab, readPreviews, setPreviewOpen, type Preview} from '../../api/previews';
 import './guidance-preview.css';
 
 function safeLink(value: string | undefined): string | undefined {
@@ -56,6 +56,18 @@ export function BrowserPanel(props:{store:AppStore}) {
     }finally{setChanging(null);}
   }
 
+  async function openPreview(tab:Preview){
+    const runner=props.store.state.selectedRunner;if(!runner||changing()||tab.state==='open')return;
+    setChanging(tab.id);setError(null);
+    try{
+      await setPreviewOpen(runner,tab.id,true);
+      setTabs(items=>items.map(item=>item.id===tab.id?{...item,state:'open'}:item));
+      props.store.repositoryChanged();
+    }catch(cause){
+      setError(cause instanceof Error?cause.message:'Preview could not be opened.');
+    }finally{setChanging(null);}
+  }
+
   return <section class="outputs-panel" aria-labelledby="browser-tabs-heading">
     <header class="outputs-header"><div><h2 id="browser-tabs-heading" ref={heading} tabindex="-1">Browser tabs</h2><p>Developer-managed tabs across repositories.</p></div></header>
     <Show when={error()}>{message=><p role="alert" class="output-error">{message()}</p>}</Show>
@@ -67,7 +79,12 @@ export function BrowserPanel(props:{store:AppStore}) {
           const preview=()=>tab.state==='open'?safeLink(tab.public_url):undefined;
           return <article class="output-card">
             <div class="output-info"><div class="output-title"><h4><Show when={preview()} fallback={tab.title||'Developer Browser'}>{url=><a href={url()} target="_blank" rel="noopener noreferrer">{tab.title||'Developer Browser'}</a>}</Show></h4></div><p class="output-url">{tab.local_url}</p></div>
-            <div class="output-actions"><Show when={tab.state==='closed'}><span class="output-state" data-available="false">Preview closed</span></Show><button ref={element=>closeButtons.set(tab.id,element)} class="output-action output-remove" type="button" disabled={changing()!==null} onClick={()=>void closeTab(tab)}>{changing()===tab.id?'Closing…':'Close tab'}</button></div>
+            <div class="output-actions">
+              <Show when={tab.state==='closed'}>
+                <button class="output-action output-primary" type="button" disabled={changing()!==null} onClick={()=>void openPreview(tab)}>{changing()===tab.id?'Opening…':'Preview'}</button>
+              </Show>
+              <button ref={element=>closeButtons.set(tab.id,element)} class="output-action output-remove" type="button" disabled={changing()!==null} onClick={()=>void closeTab(tab)}>{changing()===tab.id?'Closing…':'Close tab'}</button>
+            </div>
           </article>;
         }}</For></div>
       </section>}</For>

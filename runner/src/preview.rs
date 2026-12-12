@@ -55,8 +55,8 @@ pub(crate) fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
-// App registrations track live jobs. Browser registrations are restored from the
-// instance directory and reconciled against the independently managed Chrome.
+// App registrations track live jobs. Browser preview registrations are ephemeral;
+// Chrome target ownership is authoritative and a preview can be requested again when needed.
 #[derive(Clone, Debug)]
 struct Registration {
     listener: Listener,
@@ -94,7 +94,7 @@ fn reconcile_registry(active: &[Listener]) {
         });
 }
 
-fn assign_id(listener: &Listener) -> String {
+fn assign_id(listener: &Listener, open_by_default: bool) -> String {
     let mut mappings = registry().lock().unwrap_or_else(|p| p.into_inner());
     if let Some((id, registration)) = mappings
         .iter_mut()
@@ -110,7 +110,7 @@ fn assign_id(listener: &Listener) -> String {
                 id.clone(),
                 Registration {
                     listener: listener.clone(),
-                    open: true,
+                    open: open_by_default,
                 },
             );
             return id;
@@ -637,7 +637,7 @@ pub(crate) async fn list(
         if !ready || !ports.insert(listener.port) {
             continue;
         }
-        let id = assign_id(listener);
+        let id = assign_id(listener, true);
         let state = preview_state(&id).context("Preview registration disappeared")?;
         let url = format!("{}/", origin(&public, &id)?);
         previews.push(json!({"id":id,"kind":"local_app","public_url":url,
@@ -665,9 +665,37 @@ pub(crate) async fn set_open(
     if !live {
         bail!("Preview expired or unavailable");
     }
-    let result = set_preview_open(id, open)?;
-    persist_browser_previews(config)?;
-    Ok(result)
+
+    let listener = {
+        let mut mappings = registry().lock().unwrap_or_else(|p| p.into_inner());
+        let is_browser = mappings
+            .get(id)
+            .context("Preview expired or unavailable")?
+            .listener
+            .browser
+            .is_some();
+        if !open && is_browser {
+            mappings
+                .remove(id)
+                .context("Preview expired or unavailable")?
+                .listener
+        } else {
+            let registration = mappings.get_mut(id).context("Preview expired or unavailable")?;
+            registration.open = open;
+            registration.listener.clone()
+        }
+    };
+
+    if !open
+        && listener.browser.is_none()
+        && let Some(crate::host_job::Status::Running { job }) =
+            crate::host_job::status(config, &listener.repository, &listener.job)?
+        && job.command.starts_with(crate::host_job::STATIC_VIEW_COMMAND_PREFIX)
+    {
+        let _ = crate::host_job::request_stop(config, &listener.repository, &listener.job)?;
+    }
+
+    Ok(json!({"id":id,"state":if open {"open"} else {"closed"}}))
 }
 
 pub(crate) async fn close_browser_tab(
@@ -685,7 +713,6 @@ pub(crate) async fn close_browser_tab(
         .context("Browser tab expired or unavailable")?;
     crate::linux_browser::close_owned_target(config, &target.target).await?;
     registry().lock().unwrap_or_else(|p| p.into_inner()).remove(id);
-    persist_browser_previews(config)?;
     Ok(json!({"id":id,"closed":true,"target_id":target.target}))
 }
 
@@ -738,10 +765,6 @@ pub(crate) async fn proxy(
     }
     let active = listeners(config, None)?;
     reconcile_registry(&active);
-    if preview_state(id).is_none() {
-        // An owner link can be the first Preview request after a Runner restart.
-        load_browser_previews(config)?;
-    }
     let registration = registry()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -967,61 +990,19 @@ fn browser_input_command(method: &str, params: &Value) -> Option<(&'static str, 
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct StoredBrowserPreview {
-    target: BrowserTarget,
-    open: bool,
-}
 
 fn browser_listener(browser: BrowserTarget, repository: PathBuf) -> Listener {
     let job = format!("browser:{}", browser.target);
-    Listener {browser:Some(browser),repository,job,
-        pid:0,inode:String::new(),start:String::new(),host:Ipv4Addr::LOCALHOST.into(),port:0}
-}
-
-fn load_browser_previews(config: &Path) -> Result<()> {
-    static LOADED: OnceLock<std::sync::Mutex<BTreeSet<PathBuf>>> = OnceLock::new();
-    let mut loaded = LOADED.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner());
-    if loaded.contains(config) { return Ok(()); }
-    let path = config.join("browser-previews.json");
-    let records: BTreeMap<String, StoredBrowserPreview> = match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-        Err(error) => return Err(error.into()),
-    };
-    let mut mappings = registry().lock().unwrap_or_else(|p| p.into_inner());
-    for (id, record) in records {
-        if valid_id(&id) {
-            mappings.entry(id).or_insert_with(|| Registration {
-                listener: browser_listener(record.target, PathBuf::new()), open: record.open,
-            });
-        }
+    Listener {
+        browser: Some(browser),
+        repository,
+        job,
+        pid: 0,
+        inode: String::new(),
+        start: String::new(),
+        host: Ipv4Addr::LOCALHOST.into(),
+        port: 0,
     }
-    loaded.insert(config.to_owned());
-    Ok(())
-}
-
-fn persist_browser_previews(config: &Path) -> Result<()> {
-    use std::{io::Write, os::unix::fs::OpenOptionsExt};
-    let mappings = registry().lock().unwrap_or_else(|p| p.into_inner());
-    let records: BTreeMap<_, _> = mappings.iter().filter_map(|(id, registration)| {
-        registration.listener.browser.as_ref().map(|target| (id, StoredBrowserPreview {
-            target: target.clone(), open: registration.open,
-        }))
-    }).collect();
-    let path = config.join("browser-previews.json");
-    let bytes = serde_json::to_vec(&records)?;
-    if std::fs::read(&path).is_ok_and(|old| old == bytes) { return Ok(()); }
-    let temporary = config.join(format!(".browser-previews-{}", uuid::Uuid::new_v4()));
-    let result = (|| -> Result<()> {
-        let mut file = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&temporary)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&temporary, path)?;
-        Ok(())
-    })();
-    if result.is_err() { let _ = std::fs::remove_file(temporary); }
-    result
 }
 
 async fn browser_previews(config: &Path, public: &str, repository: Option<&Path>) -> Result<Vec<Value>> {
@@ -1033,7 +1014,6 @@ async fn browser_previews(config: &Path, public: &str, repository: Option<&Path>
         Ok(pages) => pages,
         Err(_) => return Ok(Vec::new()),
     };
-    load_browser_previews(config)?;
     let targets: BTreeSet<String> = pages.iter().map(|page| page.target.clone()).collect();
     registry().lock().unwrap_or_else(|p| p.into_inner()).retain(|_, registration| {
         registration.listener.browser.as_ref().is_none_or(|target| {
@@ -1046,14 +1026,13 @@ async fn browser_previews(config: &Path, public: &str, repository: Option<&Path>
     }) {
         let browser = BrowserTarget {endpoint:endpoint.clone(), target:page.target.clone()};
         let listener = browser_listener(browser, page.owner.repository.clone());
-        let id = assign_id(&listener);
+        let id = assign_id(&listener, false);
         let state = preview_state(&id).context("Preview registration disappeared")?;
         output.push(json!({"id":id,"kind":"browser","public_url":format!("{}/",origin(public,&id)?),
             "local_url":page.url,"state":state,"job":listener.job,"title":page.title,
             "target_id":page.target,"repository":page.owner.repository.to_string_lossy(),
             "project":page.owner.project,"work_session":page.owner.session}));
     }
-    persist_browser_previews(config)?;
     Ok(output)
 }
 
@@ -1079,8 +1058,7 @@ async fn browser_proxy(config: &Path, mut request: Request<Incoming>, id: &str, 
         let host = reqwest::Url::parse(origin)?.host_str().unwrap_or("").to_owned();
         if !host.starts_with(&format!("p-{id}.")) {bail!("Preview origin mismatch")}
 
-        set_preview_open(id, false)?;
-        persist_browser_previews(config)?;
+        registry().lock().unwrap_or_else(|p| p.into_inner()).remove(id);
         return Ok(Response::new(Full::new(Bytes::from_static(b"Preview closed")).boxed_unsync()));
     }
     if path != "/interaction" || request.method() != hyper::Method::GET {bail!("Unknown Browser preview route")}
@@ -1392,8 +1370,8 @@ mod tests {
             host: Ipv4Addr::LOCALHOST.into(),
             port: 18888,
         };
-        let id = assign_id(&a);
-        assert_eq!(id, assign_id(&a));
+        let id = assign_id(&a, true);
+        assert_eq!(id, assign_id(&a, true));
         assert_eq!(preview_state(&id), Some("open"));
         set_preview_open(&id, false).unwrap();
 
@@ -1403,13 +1381,13 @@ mod tests {
         refreshed.start = "2".into();
         assert!(same_target(&a, &refreshed));
         assert!(!same_execution(&a, &refreshed));
-        assert_eq!(assign_id(&refreshed), id);
+        assert_eq!(assign_id(&refreshed, true), id);
         assert_eq!(preview_state(&id), Some("closed"));
 
         let mut unrelated = refreshed.clone();
         unrelated.job = uuid::Uuid::new_v4().to_string();
         assert!(!same_target(&refreshed, &unrelated));
-        let next = assign_id(&unrelated);
+        let next = assign_id(&unrelated, true);
         assert_ne!(id, next);
 
         let mut mappings = registry().lock().unwrap();

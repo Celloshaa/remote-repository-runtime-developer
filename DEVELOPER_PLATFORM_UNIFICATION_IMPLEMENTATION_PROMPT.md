@@ -344,7 +344,7 @@ Requirements:
 4. add the **smallest Runner-owned in-process fail-safe liveness/reclamation path** for silent abandonment. Prefer reusing an existing Runner lifecycle/observer loop if it can satisfy this cleanly; do not add a standalone daemon/service;
 5. the fail-safe must operate only when there is no active foreground invocation and must use Developer ownership facts, never process-name guessing;
 6. after a bounded inactivity grace, reclaim/quiesce only heavy Developer-owned resources that are safe to recreate: close that Turn/lease's owned Browser targets and drain/restartable Runtime child providers/proxy contexts through the existing close mechanisms;
-7. do not infer semantic task completion from inactivity. Preserve repository source, dirty work, branch identity, Conversation/history and persistent Chrome profile/service. Re-entry must lazily recreate providers without an owner-visible recovery step;
+7. do not infer semantic task completion from inactivity. Preserve repository source, dirty work, branch identity, Conversation/history and the persistent Chrome profile/service. Browser tabs and Preview registrations are disposable working state: do not restore/replay them after cleanup or Runner restart; if future work needs a page, the model opens it again.
 8. do not kill unrelated system/product services, user/unowned Browser tabs, or durable jobs whose lifetime is intentionally not Turn-scoped;
 9. snapshot output must make intentional concurrent providers distinguishable from orphaned processes and add compact aggregate counts/RSS by logical Project + branch + provider where useful;
 10. startup reconciliation remains a recovery boundary, but correctness must no longer require reboot or a later model tool call.
@@ -353,7 +353,7 @@ Acceptance:
 - two active branch leases can legitimately show two provider children with distinct lease/branch ownership;
 - normal `finalize_turn` closes that Turn's Developer-owned Browser tabs immediately while preserving unrelated/user-owned tabs and the persistent Chrome profile;
 - simulate a model that opens Browser/provider resources and then performs **no finalize/close and no further tool call**: after the bounded fail-safe grace, its owned tabs/provider children are reclaimed without reboot;
-- the same Conversation/Workspace can resume afterward and lazily recreate required providers without branch/source/history mutation or a new owner decision;
+- after cleanup, the same Conversation/Workspace remains semantically resumable, but no Browser tab/Preview restoration is required; future work simply opens whatever resources it needs;
 - a live foreground invocation is never reclaimed;
 - durable non-Turn-scoped work and persistent services survive the fail-safe;
 - after lease/runtime close, no provider process remains attributed to that closed/quiesced owner;
@@ -377,26 +377,29 @@ Do not:
 - add a second CI/delivery orchestrator;
 - add a generic compiler for arbitrary product stacks;
 - add a standalone cleanup daemon/service, generic process killer, or heuristic process-name reaper; the one bounded Runner-owned inactivity fail-safe required by Workstream 4 is allowed only because silent-abandonment is now a demonstrated defect;
-- rewrite provider lifecycle/pooling beyond the minimum needed for ownership attribution, lazy restart and safe quiescence;
+- rewrite provider lifecycle/pooling beyond the minimum needed for ownership attribution and safe cleanup;
 - hard-code any product-specific repository conventions into Developer;
 - change unrelated product repositories as part of this implementation.
 
 If a proposed design requires a fifth top-level subsystem, stop and prove why the existing Project, Workspace, RepositoryHistory, Handoff, Shrimp, Runtime, turn_resources, GitHub Actions, and Git rules authorities cannot satisfy it.
 
-## Cross-cutting owner route — Developer-native artifact preview
+## Cross-cutting owner route — artifacts and explicit Preview
 
-Do not add another artifact hosting path. The current native `get_preview(path)` contract already renders an existing repository/workspace-relative static file and returns the normal Developer public link; its descriptor explicitly says external hosting is unnecessary unless the owner asks for it.
+Do not add another artifact hosting path. Registered file artifacts already have Developer-native `local_url` / `online_url` and require no Browser tab or managed Preview process.
 
 Required routing invariant:
-- when the owner asks to show/share/put online/get a link for an existing static artifact such as HTML, use `get_preview(path)` as the first and default route;
-- do not provision Cloudflare Workers/Pages, tunnels, object storage, ad-hoc HTTP servers, Browser hosting, or another deployment path merely to show a static artifact;
-- external hosting is allowed only when the owner explicitly asks for external hosting or the native preview contract cannot satisfy a demonstrated requirement;
-- keep artifact inventory/registration separate from presentation: do not invent a second artifact authority to solve routing.
+- normal owner outputs are registered with the existing artifact inventory and their direct `online_url` is the default way to share/open them remotely;
+- `get_preview(path)` is only for an explicitly requested **interactive** static HTML/site preview when inline/sibling HTML/CSS/JS assets need to render;
+- Browser Preview is explicit UI state, separate from the Browser tab. Browser tabs are visible in Browser inventory; Preview is opened on demand. Closing Preview removes only Preview/share state; Close Tab is separate;
+- do not persist or restore Browser Preview open/closed state across Runner restart. A new Preview can be created from a live tab when requested;
+- closing a temporary static Preview must stop its existing static-view managed job; ordinary artifact URLs create no job to clean up;
+- do not provision Cloudflare Workers/Pages, tunnels, object storage, ad-hoc HTTP servers, or another deployment path merely to share a registered artifact.
 
 Acceptance:
-- a fresh model given only normal Developer instructions and the request “create a small HTML artifact and show it to me / give me a link” creates the file and uses `get_preview(path)` without implementation-specific coaching and without any external-hosting action;
-- the returned link resolves through the existing Developer Preview path;
-- the same request does not create a Cloudflare/hosting resource or managed localhost server unless the owner explicitly requested one.
+- a fresh model asked to create an ordinary owner artifact, put it online or provide a link registers it and returns the existing artifact `online_url` without starting a Preview job or external hosting;
+- a fresh model uses `get_preview(path)` only when the owner explicitly asks for an interactive HTML/site preview;
+- Browser UI shows live Developer-owned tabs independently of Preview; Preview UI shows only active Browser previews; Close Preview removes the preview while the tab remains; Close Tab removes the tab;
+- no `browser-previews.json` or equivalent Preview restore registry remains.
 
 ---
 
@@ -414,7 +417,7 @@ Before behavior changes, capture one baseline example for each affected path fro
 3. task finalization with no Shrimp task and with a real unresolved task;
 4. one representative targeted-verify/fix/final-build delivery path;
 5. provider/browser ownership under normal close **and under silent abandonment with no further model call**;
-6. one ordinary static-artifact request where the owner asks to show/share the generated HTML or receive a link.
+6. one ordinary artifact online/share request and one explicit interactive HTML/site Preview request.
 
 For each path record only:
 - owner/model actions that were actually required;
@@ -434,7 +437,7 @@ Normal behavior must stay automatic:
 - delivery evidence/invalidation bookkeeping stays internal to model/Handoff and does not ask the owner to manage it;
 - still-valid green hosted evidence is reused;
 - resource ownership attribution and fail-safe heavy-resource reclamation are automatic;
-- static artifact display uses Developer-native `get_preview(path)` without asking the owner to choose a hosting mechanism.
+- registered artifacts use their direct Developer-native online_url without starting a Preview process; Preview is explicit and temporary.
 
 Extra explicit control is allowed only for an exceptional state change such as branch create/change or existing takeover semantics.
 
@@ -448,7 +451,7 @@ It must prove these six paths without confusion:
 3. normal finalization adds no step, while a genuinely unresolved tracked task gets one actionable reconciliation guard;
 4. a representative code fix uses only the invalidated hosted gate during iteration, then one final full verify and one build;
 5. two branch leases have attributable provider children; explicit close reclaims one owner immediately; a fixture that then abandons an active Turn with no finalize and no further call is autonomously quiesced after the bounded grace without reboot, while live foreground work, unrelated tabs/services and durable non-Turn work survive;
-6. given “create a small HTML artifact and show it to me / give me a link”, the fresh model uses Developer-native `get_preview(path)` and does not create external hosting infrastructure.
+6. given an ordinary artifact share/link request, the fresh model registers the output and returns its Developer-native online_url without Preview/Cloudflare; given an explicit interactive HTML/site preview request, it uses get_preview(path) and the Preview disappears/stops its temporary job when closed.
 
 For each path compare baseline vs candidate. Candidate must be at least as correct, require no more normal-path owner/model actions, and add no new recovery loop.
 
@@ -465,7 +468,7 @@ Rollback/reject immediately on any of:
 - irrelevant/completed task blocked by reconciliation;
 - unexplained provider ownership after lease close or silent abandonment;
 - an abandoned no-finalize/no-further-call fixture retaining Developer-owned Browser/provider resources beyond the bounded grace;
-- ordinary static artifact sharing taking an external-hosting path instead of Developer-native `get_preview(path)` without an explicit requirement;
+- ordinary registered artifact sharing starting a Preview job or external-hosting path instead of using its Developer-native online_url;
 - a new parallel authority/store required to make the design work.
 
 Google SRE’s canary principle applies: use the simplest representative real-world check, one bounded candidate at a time, and preserve rollback:
@@ -500,8 +503,8 @@ Focused regression coverage must include:
 8. terminal Shrimp reconciliation without Git inference.
 9. obsolete EVIDENCE root-file gate/references removed.
 10. provider/browser resource ownership, normal close and orphan attribution.
-11. silent-abandonment fixture: no finalize/close and no further model call; bounded fail-safe reclaims only Developer-owned heavy resources, does not touch live foreground/durable/unrelated state, and same Conversation/Workspace resumes with lazy provider recreation.
-12. fresh-model static artifact routing: an HTML show/share/link request uses `get_preview(path)` and creates no external hosting infrastructure without an explicit requirement.
+11. silent-abandonment fixture: no finalize/close and no further model call; bounded fail-safe reclaims only Developer-owned heavy resources, does not touch live foreground/durable/unrelated/source/history state, and does not attempt Browser tab/Preview restoration afterward.
+12. artifact/Preview routing: ordinary registered artifacts return direct online_url with no Preview job; explicit interactive HTML/site Preview is temporary; Browser Close Preview and Close Tab are distinct; no Browser Preview restore registry remains.
 
 Final delivery:
 1. freeze final release/version metadata;
@@ -524,9 +527,9 @@ Return:
 - repository-wide and branch-filtered history acceptance evidence;
 - branch-stickiness rejection/authorized-change evidence;
 - Shrimp terminal reconciliation evidence;
-- resource ownership before/after explicit lease close **and** after silent abandonment with no later model call, including the bounded grace, what was reclaimed, what was preserved, and successful lazy re-entry;
+- resource ownership before/after explicit lease close and after silent abandonment with no later model call, including the bounded grace, what was reclaimed, what was preserved, and confirmation that no Browser tab/Preview restoration layer is required;
 - paired baseline vs candidate evidence for the six operational paths, including whether owner/model required actions increased, decreased, or stayed equal;
 - fresh-model black-box acceptance result showing whether any unnecessary question, ambiguity, retry loop, recovery step, or unnecessary external-hosting detour appeared;
-- static artifact acceptance showing `get_preview(path)` returned the normal Developer Preview link and no external hosting resource was created without explicit need;
+- artifact/Preview acceptance showing ordinary outputs use direct Developer online_url with no live Preview process, while explicit interactive Preview is temporary and cleaned up on close;
 - bounded dogfood result and whether rollback criteria were triggered;
 - confirmation that no new history/task/evidence/resource/delivery subsystem was added.

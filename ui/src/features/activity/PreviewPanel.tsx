@@ -33,7 +33,7 @@ export function PreviewPanel(props:{store:AppStore;project:string}) {
   let identity='';
 
   const matches = (value:string) => value.toLocaleLowerCase().includes(search().trim().toLocaleLowerCase());
-  const tabs=createMemo(()=>previews().filter(item=>item.kind==='browser'));
+  const tabs=createMemo(()=>previews().filter(item=>item.kind==='browser'&&item.state==='open'));
   const hosts=createMemo(()=>previews().filter(item=>item.kind==='local_app'));
   const visiblePreviews=(items:Preview[])=>items.filter(item=>matches(`${item.title} ${item.local_url} ${item.public_url}`));
   const visibleOutputs=createMemo(()=>outputs().filter(item=>matches(`${item.label} ${item.local_path ?? item.uri}`) && (filter()==='all'||outputKind(item)===filter())));
@@ -87,7 +87,7 @@ export function PreviewPanel(props:{store:AppStore;project:string}) {
     try {
       const value=await setPreviewOpen(machine,preview.id,open);
       if(value.id!==preview.id||!['open','closed'].includes(value.state))throw new Error('Invalid preview lifecycle response.');
-      if(key===identity)setPreviews(items=>items.map(item=>item.id===preview.id?{...item,state:value.state}:item));
+      if(key===identity)setPreviews(items=>open?items.map(item=>item.id===preview.id?{...item,state:value.state}:item):items.filter(item=>item.id!==preview.id));
       if(key===identity)props.store.repositoryChanged();
     }catch(cause){
       if(cause instanceof Error&&cause.message==='Preview is no longer available.'&&key===identity)setPreviews(items=>items.filter(item=>item.id!==preview.id));
@@ -145,9 +145,7 @@ export function PreviewPanel(props:{store:AppStore;project:string}) {
               {item.state==='open'?'Close preview':'Reopen preview'}
             </button>
           }>
-            <Show when={item.state==='closed'}>
-              <button class="output-action" type="button" disabled={changing()!==null} onClick={()=>void setPreviewState(item,true)}>Reopen preview</button>
-            </Show>
+            <button class="output-action" type="button" disabled={changing()!==null} onClick={()=>void setPreviewState(item,false)}>Close preview</button>
             <button class="output-action output-remove" type="button" disabled={changing()!==null} onClick={()=>void closeTab(item)}>Close tab</button>
           </Show>
         </div>
