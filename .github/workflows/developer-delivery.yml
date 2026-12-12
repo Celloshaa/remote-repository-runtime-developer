@@ -125,8 +125,9 @@ permissions:
   actions: read
 
 concurrency:
-  group: developer-delivery-${{ inputs.mode }}-${{ inputs.verify_scope }}-${{ inputs.source_sha }}
-  cancel-in-progress: false
+  # Only superseded verification of the same branch/scope/filter is disposable.
+  group: developer-delivery-${{ inputs.mode }}-${{ inputs.verify_scope }}-${{ inputs.runner_test_filter }}-${{ inputs.mode == 'verify' && github.ref || inputs.source_sha }}
+  cancel-in-progress: ${{ inputs.mode == 'verify' }}
 
 env:
   DEVELOPMENT_BRANCH: main
@@ -254,32 +255,36 @@ jobs:
             rustup component add rustfmt --toolchain "$RUST_PIN"
           fi
 
-      # Delivery must finish independently of saving large compiler caches.
+      # Cache dependency/compiler outputs; exclude incremental state and final packages.
       - name: Restore verify cache
+        id: verify_cache
         if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'generated' || inputs.verify_scope == 'runner') }}
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target/debug
-          key: developer-verify-rust-v2-${{ hashFiles('Cargo.lock', 'patches/**') }}
+            target/debug/.fingerprint
+            target/debug/build
+            target/debug/deps
+          key: developer-verify-rust-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_PIN }}-${{ hashFiles('Cargo.lock', 'patches/**') }}
           restore-keys: |
-            developer-verify-rust-v2-
-            developer-verify-rust-
+            developer-verify-rust-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_PIN }}-
 
       - name: Restore build cache
+        id: build_cache
         if: ${{ inputs.mode == 'build' }}
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target/*/release
-          key: developer-build-rust-v2-${{ hashFiles('Cargo.lock', 'patches/**') }}
+            target/*/release/.fingerprint
+            target/*/release/build
+            target/*/release/deps
+          key: developer-build-rust-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_PIN }}-${{ hashFiles('Cargo.lock', 'patches/**') }}
           restore-keys: |
-            developer-build-rust-v2-
-            developer-build-rust-
+            developer-build-rust-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_PIN }}-
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         if: ${{ inputs.mode == 'build' || (inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'ingress-ui' || inputs.runner_test_filter == 'native_mcp_inspector')) }}
@@ -476,6 +481,7 @@ jobs:
           name: ${{ env.ARTIFACT_NAME }}
           path: linux-release-artifact/
           if-no-files-found: error
+          retention-days: 14
 
       - name: Publish canonical package to a draft release
         if: ${{ inputs.mode == 'build' && inputs.artifact_transport == 'release-asset' }}
@@ -483,6 +489,32 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 desktop/packaging/linux/release_asset.py publish
+
+      - name: Save verified Rust dependency cache
+        continue-on-error: true
+        if: ${{ success() && inputs.mode == 'verify' && inputs.verify_scope == 'full' && steps.verify_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug/.fingerprint
+            target/debug/build
+            target/debug/deps
+          key: ${{ steps.verify_cache.outputs.cache-primary-key }}
+
+      - name: Save release Rust dependency cache
+        continue-on-error: true
+        if: ${{ success() && inputs.mode == 'build' && steps.build_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/*/release/.fingerprint
+            target/*/release/build
+            target/*/release/deps
+          key: ${{ steps.build_cache.outputs.cache-primary-key }}
 
       - name: Record build identity
         if: ${{ inputs.mode == 'build' }}
