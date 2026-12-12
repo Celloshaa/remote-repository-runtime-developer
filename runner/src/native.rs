@@ -5171,7 +5171,7 @@ for line in sys.stdin:
         assert!(crate::turn_resources::quiesce_idle_resources(&runner, std::time::Instant::now() + grace * 100, grace).await.is_empty());
         assert!(!a.runtime.provider_processes().await.is_empty(), "owner waiting has no resource deadline");
         history.reply_to_owner_input_request(&turn.conversation_id, &turn.turn_id, &request.guidance_id, "Option A", 4).unwrap();
-        history.deliver_guidance(&turn.turn_id, "idle-owner-response").unwrap();
+        history.deliver_owner_responses(&turn.turn_id, "idle-owner-response").unwrap();
         assert!(history.has_pending_owner_input(&turn.turn_id).unwrap(), "unreviewed replies retain resources too");
         history.append_log_item_auto(crate::repository_history::AutoLogItemWrite {
             item_id: "review:idle-owner-response", turn_id: &turn.turn_id, occurred_at: 5,
