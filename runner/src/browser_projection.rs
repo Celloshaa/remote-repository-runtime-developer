@@ -93,7 +93,8 @@ pub(crate) async fn list(
     let public_origin = public_origin.trim_end_matches('/');
     let pages = match linux_browser::owned_pages(config).await {
         Ok(pages) => pages,
-        Err(_) => return Ok(Vec::new()),
+        Err(error) if linux_browser::is_not_started(&error) => return Ok(Vec::new()),
+        Err(error) => return Err(error.context("Developer Browser inventory unavailable")),
     };
     Ok(pages
         .into_iter()

@@ -231,6 +231,10 @@ fn verify_native_networking(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn is_not_started(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.to_string().starts_with("BROWSER_NOT_STARTED:"))
+}
+
 pub(crate) async fn existing_endpoint(config: &Path) -> Result<String> {
     if config != Path::new(INSTALLED_INSTANCE) { return endpoint().await; }
     let profile = crate::resource_resolver::Resolver::new(config).browser_profile()?.path;
