@@ -53,7 +53,7 @@ test('Guidance composer defaults to Continue, supports multiline and keyboard se
   const failure=component.slice(component.indexOf('    } catch (cause)'),component.indexOf('  async function clear'));
   assert.doesNotMatch(failure,/setText|setClose/);
   assert.match(component,/Waiting for model/);
-  assert.match(component,/message\(\)\.answer_text !== null/);
+  assert.match(component,/message\.answer_text !== null/);
   assert.match(component,/props.store.state.liveRevision;[\s\S]*props.active;/);
 });
 
