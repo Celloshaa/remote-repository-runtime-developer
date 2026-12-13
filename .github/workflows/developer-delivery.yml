@@ -187,8 +187,17 @@ jobs:
           fi
           printf '%s' "$SOURCE_SHA" | grep -Eq '^[0-9a-fA-F]{40}$'
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          git fetch --no-tags origin "+refs/heads/$DEVELOPMENT_BRANCH:refs/remotes/origin/$DEVELOPMENT_BRANCH"
-          git merge-base --is-ancestor "$SOURCE_SHA" "refs/remotes/origin/$DEVELOPMENT_BRANCH"
+          if [ "$MODE" = verify ]; then
+            case "$GITHUB_REF" in
+              refs/heads/*) VERIFY_BRANCH="${GITHUB_REF#refs/heads/}" ;;
+              *) echo "Verify must be dispatched from a branch ref" >&2; exit 2 ;;
+            esac
+            git fetch --no-tags origin "+refs/heads/$VERIFY_BRANCH:refs/remotes/origin/$VERIFY_BRANCH"
+            git merge-base --is-ancestor "$SOURCE_SHA" "refs/remotes/origin/$VERIFY_BRANCH"
+          else
+            git fetch --no-tags origin "+refs/heads/$DEVELOPMENT_BRANCH:refs/remotes/origin/$DEVELOPMENT_BRANCH"
+            git merge-base --is-ancestor "$SOURCE_SHA" "refs/remotes/origin/$DEVELOPMENT_BRANCH"
+          fi
 
       - name: Read canonical toolchain pins
         run: |

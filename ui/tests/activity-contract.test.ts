@@ -151,6 +151,17 @@ test('Browser preview stays a fixed-origin natural FloeBrowser projection with e
   assert.match(viewer, /setViewportMode\('fit'\)/);
 });
 
+test('hosted verify is branch-scoped while canonical build and release stay main-gated', () => {
+  const workflow = readFileSync('.github/workflows/developer-delivery.yml', 'utf8');
+  assert.match(workflow, /if \[ "\$MODE" = verify \]; then/);
+  assert.match(workflow, /refs\/heads\/\*\) VERIFY_BRANCH="\$\{GITHUB_REF#refs\/heads\/\}"/);
+  assert.match(workflow, /refs\/heads\/\$VERIFY_BRANCH:refs\/remotes\/origin\/\$VERIFY_BRANCH/);
+  assert.match(workflow, /git merge-base --is-ancestor "\$SOURCE_SHA" "refs\/remotes\/origin\/\$VERIFY_BRANCH"/);
+  assert.match(workflow, /refs\/heads\/\$DEVELOPMENT_BRANCH:refs\/remotes\/origin\/\$DEVELOPMENT_BRANCH/);
+  assert.match(workflow, /git merge-base --is-ancestor "\$SOURCE_SHA" "refs\/remotes\/origin\/\$DEVELOPMENT_BRANCH"/);
+  assert.match(workflow, /git merge-base --is-ancestor refs\/remotes\/origin\/main "\$DEVELOPER_SOURCE_SHA"/);
+});
+
 test('owner UI repository history is read-only and does not use model Conversation MCP history calls', () => {
   const store = readFileSync('ui/src/app/store.ts', 'utf8');
   const historyApi = readFileSync('ui/src/api/history.ts', 'utf8');
