@@ -1813,6 +1813,11 @@ impl Runtime {
             child.close().await;
         }))
         .await;
+        // Reconnected tools assign fresh numeric handles; retain only stable target contexts.
+        for pages in self.browser_pages.lock().await.values_mut() {
+            pages.owned.clear();
+            pages.selected = None;
+        }
     }
     pub async fn close(&self) {
         self.close_providers().await;
@@ -4276,6 +4281,17 @@ for line in sys.stdin:
         runtime.browser_pages.lock().await.get_mut(&active_work_session_id()).unwrap().owned.insert(9);
         runtime.invalidate_provider_if_current("chrome-devtools", &ready).await;
         assert!(runtime.browser_pages.lock().await[&active_work_session_id()].owned.contains(&9));
+        runtime.close_providers().await;
+        {
+            let pages = runtime.browser_pages.lock().await;
+            let page = &pages[&active_work_session_id()];
+            assert!(page.owned.is_empty(), "idle provider release must invalidate numeric handles");
+            assert!(page.selected.is_none());
+            assert_eq!(page.proxy_contexts[&7].target_id, "stable-target");
+        }
+        assert!(runtime.provider_processes().await.is_empty());
+        runtime.ensure_provider("healthy", &CancellationToken::new()).await.unwrap();
+        assert!(!runtime.provider_processes().await.is_empty(), "normal tool use reattaches after idle release");
         // Synthetic target has no CDP lifecycle; do not pass it to real cleanup.
         runtime.browser_pages.lock().await.clear();
         runtime.close().await;
