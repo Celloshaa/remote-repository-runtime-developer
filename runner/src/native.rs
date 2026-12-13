@@ -4721,10 +4721,10 @@ for line in sys.stdin:
         assert_eq!(batch["thread"][3]["id"], c.guidance_id);
         final_args["review_of"] = correlation["linked_event_id"].clone();
         final_args["review"]["guidance_answers"] = json!([{"guidance_id":c.guidance_id,"answer":"Answered C"}]);
-        final_args["review"]["owner_input_requests"] = json!(["Confirm fixture completion after the earlier reply"]);
+        final_args["review"]["owner_input_requests"] = json!([{"prompt":"Confirm fixture completion after the earlier reply"}]);
         let (waiting, correlation) = finalize(final_args.clone()).await;
         final_args["review"].as_object_mut().unwrap().remove("owner_input_requests");
-        assert_eq!(waiting["isError"], true);
+        assert_eq!(waiting["isError"], true, "{waiting}");
         assert_eq!(history.turn(&work.id, turn).unwrap().unwrap().status, "active");
         history.append_guidance(&work.id, turn, "Confirmed", false, crate::activity::now()).unwrap();
         final_args["review_of"] = correlation.unwrap()["linked_event_id"].clone();

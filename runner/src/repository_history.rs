@@ -1298,13 +1298,16 @@ impl RepositoryHistory {
         }
         let records = guidance_with_connection(&transaction, turn_id)?;
         transaction.commit()?;
-        Ok(Some(guidance_payload(records, event)))
+        Ok(Some(guidance_payload(records)))
     }
 
     pub(crate) fn claimed_guidance(&self, turn_id: &str, event: &str) -> Result<Option<Value>> {
         let connection = self.connection()?;
         if !has_pending_guidance(&connection, turn_id, event)? { return Ok(None); }
-        Ok(Some(guidance_payload(guidance_with_connection(&connection, turn_id)?, event)))
+        let records = guidance_with_connection(&connection, turn_id)?.into_iter().filter(|record|
+            record.direction == "model_to_owner" || record.answer_text.is_some()
+                || record.delivered_event_id.as_deref() == Some(event)).collect();
+        Ok(Some(guidance_payload(records)))
     }
 
     pub(crate) fn validate_guidance_answers(&self, turn_id: &str, event: &str, review: &Value) -> Result<()> {
@@ -2189,10 +2192,7 @@ fn log_item_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<LogItemRecord> {
     })
 }
 
-fn guidance_payload(records: Vec<GuidanceRecord>, event: &str) -> Value {
-    // Later owner messages belong to the next claim, never to this result's review anchor.
-    let records = records.into_iter().filter(|record| record.direction == "model_to_owner"
-        || record.answer_text.is_some() || record.delivered_event_id.as_deref() == Some(event)).collect::<Vec<_>>();
+fn guidance_payload(records: Vec<GuidanceRecord>) -> Value {
     let close = records.iter().any(|record| record.direction == "owner_to_model" && record.answer_text.is_none() && record.close_after_response);
     let thread = records.into_iter().map(|record| serde_json::json!({
         "id": record.guidance_id,
