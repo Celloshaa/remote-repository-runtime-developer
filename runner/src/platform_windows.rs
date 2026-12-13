@@ -735,6 +735,14 @@ impl ShellChild {
         self.child.wait().await
     }
 
+    pub(crate) fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    pub(crate) fn take_stdout(&mut self) -> Option<tokio::process::ChildStdout> {
+        self.child.stdout.take()
+    }
+
     pub(crate) async fn wait_with_output(self) -> io::Result<std::process::Output> {
         let Self { child, job } = self;
         let result = child.wait_with_output().await;
@@ -837,6 +845,30 @@ pub(crate) async fn spawn_captured_shell_with_environment(
     environment: &std::collections::BTreeMap<String, String>,
 ) -> Result<ShellChild> {
     spawn_shell(script, directory, true, &[], Some(environment)).await
+}
+
+pub(crate) async fn spawn_captured_program_with_environment(
+    program: &Path,
+    arguments: &[std::ffi::OsString],
+    directory: &Path,
+    environment: &std::collections::BTreeMap<String, String>,
+) -> Result<ShellChild> {
+    let job = JobHandle::create(None, true)?;
+    let mut command = tokio::process::Command::new(program);
+    command
+        .args(arguments)
+        .current_dir(directory)
+        .envs(environment)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let child = command
+        .spawn()
+        .with_context(|| format!("cannot launch {}", program.display()))?;
+    let pid = child.id().context("captured program has no process id")?;
+    job.assign_pid(pid)?;
+    Ok(ShellChild { child, job })
 }
 
 pub(crate) async fn spawn_inherited_shell(script: &str, directory: &Path) -> Result<ShellChild> {

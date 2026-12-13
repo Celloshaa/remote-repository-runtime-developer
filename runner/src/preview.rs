@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use futures_util::{future::join_all, stream, SinkExt, StreamExt};
+use futures_util::{future::join_all, stream};
 use http_body_util::{BodyExt, Empty, Full, Limited, StreamBody};
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request, Response, StatusCode};
@@ -20,7 +20,6 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Debug)]
 struct Listener {
-    browser: Option<BrowserTarget>,
     repository: PathBuf,
     job: String,
     pid: u32,
@@ -55,8 +54,7 @@ pub(crate) fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
-// App registrations track live jobs. Browser preview registrations are ephemeral;
-// Chrome target ownership is authoritative and a preview can be requested again when needed.
+// Static/local-app registrations track live managed jobs only.
 #[derive(Clone, Debug)]
 struct Registration {
     listener: Listener,
@@ -69,11 +67,7 @@ fn registry() -> &'static std::sync::Mutex<BTreeMap<String, Registration>> {
 }
 
 fn same_target(a: &Listener, b: &Listener) -> bool {
-    match (&a.browser, &b.browser) {
-        (Some(a), Some(b)) => a == b,
-        (None, None) => a.repository == b.repository && a.job == b.job && a.port == b.port,
-        _ => false,
-    }
+    a.repository == b.repository && a.job == b.job && a.port == b.port
 }
 
 fn same_execution(a: &Listener, b: &Listener) -> bool {
@@ -88,10 +82,7 @@ fn reconcile_registry(active: &[Listener]) {
     registry()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .retain(|_, registration| {
-            registration.listener.browser.is_some()
-                || active.iter().any(|now| same_target(&registration.listener, now))
-        });
+        .retain(|_, registration| active.iter().any(|now| same_target(&registration.listener, now)));
 }
 
 fn assign_id(listener: &Listener, open_by_default: bool) -> String {
@@ -297,7 +288,6 @@ fn listeners(config: &Path, repository: Option<&Path>) -> Result<Vec<Listener>> 
                             && inodes.contains(&inode)
                         {
                             output.push(Listener {
-                                browser: None,
                                 repository: repository.clone(),
                                 job: job.job_id.clone(),
                                 pid,
@@ -649,7 +639,7 @@ pub(crate) async fn list(
             "local_url":format!("http://localhost:{}/",listener.port),"state":state,
             "job":format!("job:{}",listener.job),"title":format!("Local app :{}",listener.port)}));
     }
-    previews.extend(browser_previews(config, &public, repository).await?);
+    previews.extend(crate::browser_projection::list(config, &public, repository).await?);
     let mut result = json!({"kind":"app_previews","previews":previews});
     if result["previews"].as_array().is_some_and(|a| a.len() == 1 && a[0]["state"] == "open") {
         result["primary_url"] = result["previews"][0]["public_url"].clone();
@@ -673,26 +663,12 @@ pub(crate) async fn set_open(
 
     let listener = {
         let mut mappings = registry().lock().unwrap_or_else(|p| p.into_inner());
-        let is_browser = mappings
-            .get(id)
-            .context("Preview expired or unavailable")?
-            .listener
-            .browser
-            .is_some();
-        if !open && is_browser {
-            mappings
-                .remove(id)
-                .context("Preview expired or unavailable")?
-                .listener
-        } else {
-            let registration = mappings.get_mut(id).context("Preview expired or unavailable")?;
-            registration.open = open;
-            registration.listener.clone()
-        }
+        let registration = mappings.get_mut(id).context("Preview expired or unavailable")?;
+        registration.open = open;
+        registration.listener.clone()
     };
 
     if !open
-        && listener.browser.is_none()
         && let Some(crate::host_job::Status::Running { job }) =
             crate::host_job::status(config, &listener.repository, &listener.job)?
         && job.command.starts_with(crate::host_job::STATIC_VIEW_COMMAND_PREFIX)
@@ -706,19 +682,9 @@ pub(crate) async fn set_open(
 pub(crate) async fn close_browser_tab(
     config: &Path,
     id: &str,
-    cancellation: &CancellationToken,
+    _cancellation: &CancellationToken,
 ) -> Result<Value> {
-    if !valid_id(id) { bail!("Invalid preview identity"); }
-    let current = list(config, None, cancellation).await?;
-    let live = current["previews"].as_array().and_then(|previews| previews.iter()
-        .find(|preview| preview["id"] == id && preview["kind"] == "browser"));
-    if live.is_none() { bail!("Browser tab expired or unavailable"); }
-    let target = registry().lock().unwrap_or_else(|p| p.into_inner()).get(id)
-        .and_then(|registration| registration.listener.browser.clone())
-        .context("Browser tab expired or unavailable")?;
-    crate::linux_browser::close_owned_target(config, &target.target).await?;
-    registry().lock().unwrap_or_else(|p| p.into_inner()).remove(id);
-    Ok(json!({"id":id,"closed":true,"target_id":target.target}))
+    crate::browser_projection::close_tab(config, id).await
 }
 
 fn strip_private_headers(headers: &mut hyper::HeaderMap) {
@@ -780,9 +746,6 @@ pub(crate) async fn proxy(
         bail!("Preview is closed");
     }
     let listener = registration.listener;
-    if let Some(browser) = listener.browser {
-        return browser_proxy(config, request, id, path, browser, shutdown).await;
-    }
     let port = listener.port;
     let budget = Duration::from_secs(
         crate::core::runtime_config::RuntimeConfig::load(config)?
@@ -897,266 +860,6 @@ pub(crate) async fn proxy(
     ))
 }
 
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct BrowserTarget {
-    endpoint: String,
-    target: String,
-}
-
-fn browser_input_modifiers(params: &Value) -> u8 {
-    u8::from(params["alt"].as_bool().unwrap_or(false))
-        | (u8::from(params["ctrl"].as_bool().unwrap_or(false)) << 1)
-        | (u8::from(params["meta"].as_bool().unwrap_or(false)) << 2)
-        | (u8::from(params["shift"].as_bool().unwrap_or(false)) << 3)
-}
-
-fn browser_input_command(method: &str, params: &Value) -> Option<(&'static str, Value)> {
-    match method {
-        "pointer" => {
-            let kind = params["type"].as_str()?;
-            if !["mousePressed", "mouseReleased", "mouseMoved", "mouseWheel"].contains(&kind) {
-                return None;
-            }
-            let x = params["x"].as_f64().filter(|value| value.is_finite() && *value >= 0.0)?;
-            let y = params["y"].as_f64().filter(|value| value.is_finite() && *value >= 0.0)?;
-            let mut command = json!({
-                "type": kind,
-                "x": x,
-                "y": y,
-                "modifiers": browser_input_modifiers(params),
-            });
-            if kind == "mouseWheel" {
-                command["deltaX"] = json!(params["deltaX"].as_f64().unwrap_or(0.0));
-                command["deltaY"] = json!(params["deltaY"].as_f64().unwrap_or(0.0));
-            } else {
-                command["button"] = json!(if kind == "mouseMoved" { "none" } else { "left" });
-                command["clickCount"] = json!(params["clickCount"].as_u64().filter(|value| (1..=3).contains(value)).unwrap_or(1));
-            }
-            Some(("Input.dispatchMouseEvent", command))
-        }
-        "touch" => {
-            let kind = params["type"].as_str()?;
-            if !["touchStart", "touchMove", "touchEnd", "touchCancel"].contains(&kind) {
-                return None;
-            }
-            let points = params["points"].as_array()?;
-            if points.len() > 5 {
-                return None;
-            }
-            let mut touch_points = Vec::with_capacity(points.len());
-            for point in points {
-                let x = point["x"].as_f64().filter(|value| value.is_finite() && *value >= 0.0)?;
-                let y = point["y"].as_f64().filter(|value| value.is_finite() && *value >= 0.0)?;
-                let id = point["id"].as_u64().and_then(|value| u32::try_from(value).ok()).unwrap_or(0);
-                touch_points.push(json!({"x":x,"y":y,"id":id,"radiusX":1,"radiusY":1,"force":1}));
-            }
-            Some(("Input.dispatchTouchEvent", json!({
-                "type": kind,
-                "touchPoints": touch_points,
-                "modifiers": browser_input_modifiers(params),
-            })))
-        }
-        "text" => params["text"]
-            .as_str()
-            .filter(|text| !text.is_empty() && text.chars().count() <= 4096)
-            .map(|text| ("Input.insertText", json!({"text":text}))),
-        "key" => {
-            let kind = params["type"].as_str().filter(|kind| ["keyDown", "keyUp"].contains(kind))?;
-            let key = params["key"].as_str().filter(|key| [
-                "Tab", "Enter", "Backspace", "Delete", "Escape", "ArrowLeft", "ArrowRight",
-                "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown",
-            ].contains(key))?;
-            let code = match key {
-                "Tab" => 9,
-                "Enter" => 13,
-                "Backspace" => 8,
-                "Escape" => 27,
-                "Delete" => 46,
-                "ArrowLeft" => 37,
-                "ArrowUp" => 38,
-                "ArrowRight" => 39,
-                "ArrowDown" => 40,
-                "Home" => 36,
-                "End" => 35,
-                "PageUp" => 33,
-                "PageDown" => 34,
-                _ => 0,
-            };
-            Some(("Input.dispatchKeyEvent", json!({
-                "type": kind,
-                "key": key,
-                "windowsVirtualKeyCode": code,
-                "nativeVirtualKeyCode": code,
-                "modifiers": browser_input_modifiers(params),
-            })))
-        }
-        _ => None,
-    }
-}
-
-
-fn browser_listener(browser: BrowserTarget, repository: PathBuf) -> Listener {
-    let job = format!("browser:{}", browser.target);
-    Listener {
-        browser: Some(browser),
-        repository,
-        job,
-        pid: 0,
-        inode: String::new(),
-        start: String::new(),
-        host: Ipv4Addr::LOCALHOST.into(),
-        port: 0,
-    }
-}
-
-async fn browser_previews(config: &Path, public: &str, repository: Option<&Path>) -> Result<Vec<Value>> {
-    let endpoint = match crate::linux_browser::existing_endpoint(config).await {
-        Ok(endpoint) => endpoint,
-        Err(_) => return Ok(Vec::new()),
-    };
-    let pages = match crate::linux_browser::owned_pages(config).await {
-        Ok(pages) => pages,
-        Err(_) => return Ok(Vec::new()),
-    };
-    let targets: BTreeSet<String> = pages.iter().map(|page| page.target.clone()).collect();
-    registry().lock().unwrap_or_else(|p| p.into_inner()).retain(|_, registration| {
-        registration.listener.browser.as_ref().is_none_or(|target| {
-            target.endpoint == endpoint && targets.contains(&target.target)
-        })
-    });
-    let mut output = Vec::new();
-    for page in pages.into_iter().filter(|page| {
-        page.url != "chrome://newtab/" && repository.is_none_or(|root| page.owner.repository.as_path() == root)
-    }) {
-        let browser = BrowserTarget {endpoint:endpoint.clone(), target:page.target.clone()};
-        let listener = browser_listener(browser, page.owner.repository.clone());
-        let id = assign_id(&listener, false);
-        let state = preview_state(&id).context("Preview registration disappeared")?;
-        output.push(json!({"id":id,"kind":"browser","public_url":format!("{}/",origin(public,&id)?),
-            "local_url":page.url,"state":state,"job":listener.job,"title":page.title,
-            "target_id":page.target,"repository":page.owner.repository.to_string_lossy(),
-            "project":page.owner.project,"work_session":page.owner.session}));
-    }
-    Ok(output)
-}
-
-async fn browser_proxy(config: &Path, mut request: Request<Incoming>, id: &str, path: &str,
-    target: BrowserTarget, shutdown: &CancellationToken) -> Result<Response<crate::server::HttpBody>> {
-    use tokio_tungstenite::{connect_async, tungstenite::{Message, protocol::Role}};
-    let endpoint = crate::linux_browser::existing_endpoint(config).await?;
-    if endpoint != target.endpoint { bail!("Browser preview expired") }
-    let owned = crate::linux_browser::owned_pages(config).await?;
-    if !owned.iter().any(|page| page.target == target.target) { bail!("Browser preview is not Developer-owned") }
-    let tabs: Vec<Value> = reqwest::Client::builder().no_proxy().build()?
-        .get(format!("{endpoint}/json/list")).send().await?.error_for_status()?.json().await?;
-    let tab = tabs.iter().find(|tab| tab["id"] == target.target && tab["type"] == "page")
-        .context("Browser target closed; preview expired")?;
-    if path == "/" && request.method() == hyper::Method::GET {
-        return Ok(Response::builder().header("content-type","text/html; charset=utf-8")
-            .header("cache-control","no-store")
-            .header("content-security-policy","default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'")
-            .body(Full::new(Bytes::from_static(include_bytes!("preview-browser.html"))).boxed_unsync())?);
-    }
-    if path == "/revoke" && request.method() == hyper::Method::POST {
-        let origin = request.headers().get("origin").and_then(|v| v.to_str().ok()).context("Owner origin required")?;
-        let host = reqwest::Url::parse(origin)?.host_str().unwrap_or("").to_owned();
-        if !host.starts_with(&format!("p-{id}.")) {bail!("Preview origin mismatch")}
-
-        registry().lock().unwrap_or_else(|p| p.into_inner()).remove(id);
-        return Ok(Response::new(Full::new(Bytes::from_static(b"Preview closed")).boxed_unsync()));
-    }
-    if path != "/interaction" || request.method() != hyper::Method::GET {bail!("Unknown Browser preview route")}
-    let origin = request.headers().get("origin").and_then(|h| h.to_str().ok()).context("Owner origin required")?;
-    let origin_host = reqwest::Url::parse(origin)?.host_str().context("Invalid preview origin")?.to_owned();
-    if !origin_host.starts_with(&format!("p-{id}.")) {bail!("Browser preview origin mismatch")}
-    let key = request.headers().get("sec-websocket-key").context("WebSocket key required")?.to_str()?;
-    let accept = tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.as_bytes());
-    let socket_url = tab["webSocketDebuggerUrl"].as_str().context("Browser tab unavailable")?;
-    let socket = reqwest::Url::parse(socket_url)?;
-    let base = reqwest::Url::parse(&endpoint)?;
-    if socket.scheme() != "ws" || socket.host_str() != Some("127.0.0.1") || socket.port() != base.port()
-        || socket.path() != format!("/devtools/page/{}",target.target) {bail!("Invalid Browser target socket")}
-    let (mut cdp, _) = connect_async(socket_url).await?;
-    let upgrade = hyper::upgrade::on(&mut request);
-    let stop = shutdown.clone();
-    let id = id.to_owned();
-    tokio::spawn(async move {
-        let result: Result<()> = async {
-            let upgraded = upgrade.await?;
-            let mut owner = tokio_tungstenite::WebSocketStream::from_raw_socket(TokioIo::new(upgraded),Role::Server,None).await;
-            let mut sequence = 1u64;
-            cdp.send(Message::Text(json!({
-                "id":sequence,
-                "method":"Page.startScreencast",
-                "params":{
-                    "format":"jpeg",
-                    "quality":75,
-                    "everyNthFrame":1
-                }
-            }).to_string().into())).await?;
-            // Cloudflare closes idle WebSockets. Keep static tabs active and
-            // check revocation even when Chrome emits no new images.
-            let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(30));
-            heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            heartbeat.tick().await;
-            loop {
-                tokio::select! {
-                    _ = stop.cancelled() => break,
-                    _ = heartbeat.tick() => {
-                        if !preview_is_open(&id) { break; }
-                        owner.send(Message::Ping(Bytes::new())).await.context("preview viewer heartbeat")?;
-                    }
-                    message = cdp.next() => {
-                        let text = match message {
-                            Some(Ok(Message::Text(text))) => text,
-                            Some(Ok(Message::Ping(_) | Message::Pong(_))) => { cdp.flush().await?; continue; }
-                            Some(Ok(Message::Close(frame))) => { eprintln!("Browser target closed preview {id}: {frame:?}"); break; }
-                            Some(Err(error)) => return Err(error).context("Chrome preview stream"),
-                            Some(Ok(_)) => continue,
-                            None => break,
-                        };
-                        let value: Value = serde_json::from_str(&text)?;
-                        if value["method"] == "Page.screencastFrame" {
-                            if !preview_is_open(&id) {break}
-                            let frame=&value["params"];
-                            owner.send(Message::Text(json!({"image":frame["data"],"metadata":frame["metadata"]}).to_string().into())).await?;
-                            // Acknowledge only after delivery. Chrome supplies backpressure.
-                            sequence+=1;
-                            cdp.send(Message::Text(json!({"id":sequence,"method":"Page.screencastFrameAck",
-                                "params":{"sessionId":frame["sessionId"]}}).to_string().into())).await?;
-                        }
-                    },
-                    message = owner.next() => {
-                        let text = match message {
-                            Some(Ok(Message::Text(text))) => text,
-                            Some(Ok(Message::Ping(_) | Message::Pong(_))) => { owner.flush().await?; continue; }
-                            Some(Ok(Message::Close(_))) | None => break,
-                            Some(Err(error)) => return Err(error).context("preview viewer stream"),
-                            Some(Ok(_)) => continue,
-                        };
-                        if !preview_is_open(&id) {break}
-                        let value: Value = serde_json::from_str(&text)?;
-                        let method=value["method"].as_str().unwrap_or("");
-                        let params=&value["params"];
-                        // Public input is translated through a small allowlist, never forwarded as arbitrary CDP.
-                        if let Some((method,params))=browser_input_command(method,params) {
-                            sequence+=1;
-                            cdp.send(Message::Text(json!({"id":sequence,"method":method,"params":params}).to_string().into())).await?;
-                        }
-                    }
-                }
-            }
-            let _=cdp.send(Message::Text(json!({"id":sequence+1,"method":"Page.stopScreencast"}).to_string().into())).await;
-            let _=owner.close(None).await;
-            Ok(())
-        }.await;
-        if let Err(error)=result { eprintln!("Browser preview disconnected: {error}"); }
-    });
-    Ok(Response::builder().status(StatusCode::SWITCHING_PROTOCOLS)
-        .header("upgrade","websocket").header("connection","Upgrade").header("sec-websocket-accept",accept)
-        .body(Empty::<Bytes>::new().boxed_unsync())?)
-}
 
 #[cfg(test)]
 mod tests {

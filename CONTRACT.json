@@ -1774,7 +1774,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "List current Preview-capable targets. Pass a repository/workspace-relative path only when the owner explicitly wants an interactive static HTML/site preview; path mode starts or reuses Developer's temporary static viewer so relative/sibling assets can render. Ordinary registered artifacts are already shareable through their native local_url/online_url and must not start a Preview job merely to provide a link. Browser tabs are listed independently of Preview state; Browser Preview is explicit and ephemeral. Closing a Browser Preview removes only its share/preview state, not the tab. Closing a static Preview stops its temporary static-view job. Dead targets disappear automatically. External hosting is not needed unless explicitly requested.",
+      "description": "List current Preview-capable targets. Pass a repository/workspace-relative path only when the owner explicitly wants an interactive static HTML/site preview; path mode starts or reuses Developer's temporary static viewer so relative/sibling assets can render. Ordinary registered artifacts are already shareable through their native local_url/online_url and must not start a Preview job merely to provide a link. Developer-owned Browser tabs are listed directly from live ownership with opaque stable tab IDs and canonical fixed-origin /browser/<id>/ URLs backed only by FloeBrowser natural projection. Viewer close, refresh or reconnect does not change Browser tab state; only the separate explicit Close Tab owner action closes the target. Closing a static Preview stops its temporary static-view job. Dead Browser targets and dead static targets disappear automatically. External hosting is not needed unless explicitly requested.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1821,10 +1821,6 @@
                     "open",
                     "closed"
                   ],
-                  "type": "string"
-                },
-                "target_id": {
-                  "description": "Exact existing persistent Chrome tab identity for a Browser preview.",
                   "type": "string"
                 },
                 "title": {

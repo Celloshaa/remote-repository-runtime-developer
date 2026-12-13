@@ -17,7 +17,12 @@ function safeLink(value: string | undefined): string | undefined {
 }
 
 function validPublicPreview(item:Preview):boolean {
-  try {const url=new URL(item.public_url);return url.protocol==='https:'&&url.hostname===`p-${item.id}.${window.location.hostname}`&&!url.port&&!url.username&&!url.password;}catch{return false;}
+  try {
+    const url=new URL(item.public_url);
+    if(url.protocol!=='https:'||url.port||url.username||url.password)return false;
+    if(item.kind==='browser')return url.origin===window.location.origin&&url.pathname===`/browser/${item.id}/`;
+    return url.hostname===`p-${item.id}.${window.location.hostname}`;
+  }catch{return false;}
 }
 
 export function PreviewPanel(props:{store:AppStore;project:string}) {
@@ -145,7 +150,6 @@ export function PreviewPanel(props:{store:AppStore;project:string}) {
               {item.state==='open'?'Close preview':'Reopen preview'}
             </button>
           }>
-            <button class="output-action" type="button" disabled={changing()!==null} onClick={()=>void setPreviewState(item,false)}>Close preview</button>
             <button class="output-action output-remove" type="button" disabled={changing()!==null} onClick={()=>void closeTab(item)}>Close tab</button>
           </Show>
         </div>

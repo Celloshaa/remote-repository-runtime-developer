@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
 
@@ -125,6 +125,30 @@ test('repository observability exposes Console v4 and one current Handoff withou
   assert.match(handoff, /Repository continuity and onboarding/);
   assert.match(handoff, /Next actions/);
   assert.match(handoff, /Relevant artifacts/);
+});
+
+test('Browser preview stays a fixed-origin natural FloeBrowser projection with explicit tab lifecycle', () => {
+  const previewPanel = readFileSync('ui/src/features/activity/PreviewPanel.tsx', 'utf8');
+  const previewApi = readFileSync('ui/src/api/previews.ts', 'utf8');
+  const runnerPreview = readFileSync('runner/src/preview.rs', 'utf8');
+  const projection = readFileSync('runner/src/browser_projection.rs', 'utf8');
+  const host = readFileSync('setup/tooling/browser-projection/host.mjs', 'utf8');
+  const viewer = readFileSync('setup/tooling/browser-projection/viewer.ts', 'utf8');
+
+  assert.match(previewPanel, /url\.origin===window\.location\.origin&&url\.pathname===`\/browser\/\$\{item\.id\}\/`/);
+  assert.match(previewPanel, /closeTab\(item\)/);
+  assert.doesNotMatch(previewPanel, /setPreviewState\(item,false\)/);
+  assert.doesNotMatch(previewApi, /target_id/);
+
+  assert.equal(existsSync('runner/src/preview-browser.html'), false);
+  assert.doesNotMatch(runnerPreview, /Page\.startScreencast|Page\.screencastFrame|Input\.insertText|Input\.dispatchKeyEvent|\/interaction|BrowserTarget|browser_proxy/);
+  assert.match(projection, /format!\("\{public_origin\}\/browser\/\{id\}\/"\)/);
+  assert.match(host, /BrowserProjection\.attach/);
+  assert.match(host, /authorize:\s*async \(\) => admission\.viewerAuthorized && !admission\.closing/);
+  assert.doesNotMatch(host, /Page\.startScreencast|Emulation\.setDeviceMetricsOverride|Input\./);
+  assert.match(viewer, /DOMBrowserView/);
+  assert.match(viewer, /webSocketConnection/);
+  assert.match(viewer, /setViewportMode\('fit'\)/);
 });
 
 test('owner UI repository history is read-only and does not use model Conversation MCP history calls', () => {

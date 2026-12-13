@@ -698,8 +698,17 @@ async fn route(
                 if let Some(roots) = roots
                     && let Some(previews) = value["previews"].as_array_mut()
                 {
-                    previews.retain(|preview| preview["id"].as_str()
-                        .is_some_and(|id| crate::preview::belongs_to_repositories(id, &roots)));
+                    previews.retain(|preview| {
+                        if preview["kind"] == "browser" {
+                            preview["repository"]
+                                .as_str()
+                                .is_some_and(|repository| roots.contains(std::path::Path::new(repository)))
+                        } else {
+                            preview["id"]
+                                .as_str()
+                                .is_some_and(|id| crate::preview::belongs_to_repositories(id, &roots))
+                        }
+                    });
                     value.as_object_mut().expect("Preview inventory is an object").remove("primary_url");
                 }
                 json_response(StatusCode::OK, &value)
@@ -708,6 +717,41 @@ async fn route(
                 StatusCode::SERVICE_UNAVAILABLE,
                 &json!({"error":error.to_string()}),
             ),
+        };
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(target) = path.strip_prefix(&format!("{mcp_path}/browser/")) {
+        let Some((id, projection_path)) = target.split_once('/') else {
+            return not_found();
+        };
+        if !crate::browser_projection::valid_id(id) {
+            return not_found();
+        }
+        let projection_path = format!(
+            "/browser/{id}/{}{}",
+            projection_path,
+            request
+                .uri()
+                .query()
+                .map(|query| format!("?{query}"))
+                .unwrap_or_default()
+        );
+        return match crate::browser_projection::proxy(
+            &runner.config_dir,
+            request,
+            id,
+            &projection_path,
+        )
+        .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                tracing::warn!(browser_id = %id, error = %error, "Browser projection unavailable");
+                json_response(
+                    StatusCode::NOT_FOUND,
+                    &json!({"error":"PreviewUnavailable","message":"Browser preview is unavailable."}),
+                )
+            }
         };
     }
     #[cfg(target_os = "linux")]

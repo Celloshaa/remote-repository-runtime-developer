@@ -71,3 +71,54 @@ test('expired opaque preview never dispatches to a newly reused localhost port',
   const response=await routePreview(new Request(old+'/',{headers:{'Cf-Access-Jwt-Assertion':await assertion('preview-audience')}}),env);
   assert.equal(response?.status,404);
 });
+
+test('fixed-origin Browser projection requires owner Access and strips owner credentials',async(t)=>{
+  const publicUrl=`${env.PUBLIC_ORIGIN}/browser/${previewId}/`;
+  let forwarded=false;
+  t.mock.method(globalThis,'fetch',async(input:unknown,options?:RequestInit)=>{
+    const target=String(input);
+    if(target.endsWith('/certs'))return certs();
+    if(target==='https://linux.example.test/r/linux/previews')return Response.json({previews:[{kind:'browser',public_url:publicUrl}]});
+    assert.equal(target,`https://linux.example.test/r/linux/browser/${previewId}/stream?token=media`);
+    forwarded=true;
+    const headers=new Headers(options?.headers);
+    assert.equal(headers.get('X-Developer-Transport-Token'),'transport-fixture');
+    assert.equal(headers.get('Origin'),env.PUBLIC_ORIGIN);
+    assert.equal(headers.has('Cf-Access-Jwt-Assertion'),false);
+    assert.equal(headers.has('Cookie'),false);
+    assert.equal(headers.has('Authorization'),false);
+    assert.equal(headers.get('Upgrade'),'websocket');
+    assert.equal(headers.get('Connection'),'Upgrade');
+    return new Response('projection stream');
+  });
+  assert.equal((await routePreview(new Request(publicUrl+'stream?token=media'),env))?.status,403);
+  const wrongOrigin=await routePreview(new Request(publicUrl+'stream?token=media',{headers:{
+    'Cf-Access-Jwt-Assertion':await assertion('main-audience'),Origin:'https://evil.example.test',
+  }}),env);
+  assert.equal(wrongOrigin?.status,403);
+  const response=await routePreview(new Request(publicUrl+'stream?token=media',{headers:{
+    'Cf-Access-Jwt-Assertion':await assertion('main-audience'),Origin:env.PUBLIC_ORIGIN,
+    Cookie:'CF_Authorization=private; app_session=must-not-forward',
+    Authorization:'Bearer must-not-forward',Upgrade:'websocket',Connection:'Upgrade',
+  }}),env);
+  assert.equal(await response?.text(),'projection stream');
+  assert.equal(forwarded,true);
+});
+
+test('explicit Browser close-tab uses authenticated Runner lifecycle route',async(t)=>{
+  const target=`${env.PUBLIC_ORIGIN}/r/linux/previews/${previewId}/close-tab`;
+  t.mock.method(globalThis,'fetch',async(input:unknown,options?:RequestInit)=>{
+    const url=String(input);
+    if(url.endsWith('/certs'))return certs();
+    assert.equal(url,`https://linux.example.test/r/linux/previews/${previewId}/close-tab`);
+    const headers=new Headers(options?.headers);
+    assert.equal(headers.get('X-Developer-Transport-Token'),'transport-fixture');
+    return Response.json({id:previewId,closed:true});
+  });
+  assert.equal((await routePreview(new Request(target,{method:'POST'}),env))?.status,403);
+  const response=await routePreview(new Request(target,{method:'POST',headers:{
+    'Cf-Access-Jwt-Assertion':await assertion('main-audience'),Origin:env.PUBLIC_ORIGIN,
+  }}),env);
+  assert.equal(response?.status,200);
+  assert.deepEqual(await response?.json(),{id:previewId,closed:true});
+});

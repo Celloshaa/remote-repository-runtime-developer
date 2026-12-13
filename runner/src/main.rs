@@ -44,6 +44,8 @@ mod plan;
 mod platform;
 mod push;
 #[cfg(target_os = "linux")]
+mod browser_projection;
+#[cfg(target_os = "linux")]
 mod preview;
 mod readiness;
 #[cfg(any(windows, test))]

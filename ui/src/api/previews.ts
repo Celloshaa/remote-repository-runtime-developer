@@ -7,7 +7,6 @@ export interface Preview {
   local_url: string;
   title: string;
   job: string;
-  target_id?: string;
   repository?: string;
   project?: string;
   work_session?: string;

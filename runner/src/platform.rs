@@ -423,6 +423,14 @@ mod imp {
             self.child.wait().await
         }
 
+        pub(crate) fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
+            self.child.try_wait()
+        }
+
+        pub(crate) fn take_stdout(&mut self) -> Option<tokio::process::ChildStdout> {
+            self.child.stdout.take()
+        }
+
         pub(crate) async fn wait_with_output(self) -> io::Result<std::process::Output> {
             self.child.wait_with_output().await
         }
@@ -466,6 +474,29 @@ mod imp {
             .kill_on_drop(true);
         Ok(ShellChild {
             child: command.spawn().context("cannot launch shell command")?,
+        })
+    }
+
+    pub(crate) async fn spawn_captured_program_with_environment(
+        program: &Path,
+        arguments: &[std::ffi::OsString],
+        directory: &Path,
+        environment: &std::collections::BTreeMap<String, String>,
+    ) -> Result<ShellChild> {
+        let mut command = TokioCommand::new(program);
+        command
+            .args(arguments)
+            .current_dir(directory)
+            .envs(environment)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        configure_tokio_process_group(&mut command);
+        Ok(ShellChild {
+            child: command
+                .spawn()
+                .with_context(|| format!("cannot launch {}", program.display()))?,
         })
     }
 

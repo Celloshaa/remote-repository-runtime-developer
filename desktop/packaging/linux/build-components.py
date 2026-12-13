@@ -115,7 +115,9 @@ def main():
     tooling.mkdir()
     for name in ['package.json', 'package-lock.json']:
         shutil.copy2(root / 'setup/tooling' / name, tooling / name)
-    run('npm', 'ci', '--omit=dev', '--no-audit', '--no-fund', '--prefix', tooling, env=environment)
+    projection = tooling / 'browser-projection'
+    shutil.copytree(root / 'setup/tooling/browser-projection', projection)
+    run('npm', 'ci', '--no-audit', '--no-fund', '--prefix', tooling, env=environment)
     shrimp_patch = tooling / 'patch-shrimp-zod4.mjs'
     shutil.copy2(root / 'setup/tooling/patch-shrimp-zod4.mjs', shrimp_patch)
     run(node, shrimp_patch, '--paths-only', env=environment)
@@ -137,6 +139,22 @@ def main():
         assert.equal(await getDataDir(), expected);
     """, shrimp_paths.as_uri(), env=environment)
     expose_browser_page_identity(tooling / 'node_modules/chrome-devtools-mcp')
+    esbuild = tooling / 'node_modules/.bin/esbuild'
+    run(
+        esbuild,
+        projection / 'viewer.ts',
+        '--bundle',
+        '--platform=browser',
+        '--format=esm',
+        f"--outfile={projection / 'viewer.js'}",
+        env=environment,
+    )
+    viewer_js = projection / 'viewer.js'
+    viewer_css = projection / 'viewer.css'
+    if not viewer_js.is_file() or not viewer_css.is_file():
+        raise RuntimeError('FloeBrowser viewer bundle was not produced')
+    (projection / 'viewer.ts').unlink()
+    run('npm', 'prune', '--omit=dev', '--no-audit', '--no-fund', '--prefix', tooling, env=environment)
     packages = {
         'browser': ('chrome-devtools-mcp', 'chrome-devtools-mcp'),
         'gitnexus': ('gitnexus', 'gitnexus'),
@@ -151,6 +169,7 @@ def main():
         executable = (package_root / entry).resolve(strict=True)
         resources[name] = str(executable.relative_to(work))
     resources['typescript_tsserver'] = str((tooling / 'node_modules/typescript/lib/tsserver.js').relative_to(work))
+    resources['browser_projection_host'] = str((projection / 'host.mjs').relative_to(work))
     # The source extraction and platform-independent repair remain owned by the
     # canonical packaging function. Only node-pty's Linux addon is built here.
     run('pwsh', '-NoProfile', '-NonInteractive', '-File', Path(__file__).parent / 'Prepare-Terminal.ps1', '-Root', root, '-Work', work,
