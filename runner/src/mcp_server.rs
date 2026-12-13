@@ -227,25 +227,11 @@ impl DeveloperServer {
         correlation: Option<&serde_json::Value>,
     ) {
         let review_of = correlation.and_then(|value| value["linked_event_id"].as_str()).unwrap_or_default();
-        let has_owner_messages = guidance["thread"].as_array().is_some_and(|thread| !thread.is_empty());
-        let has_owner_responses = guidance["owner_responses"].as_array().is_some_and(|responses| !responses.is_empty());
-        let text = if has_owner_messages {
-            let response_note = if has_owner_responses {
-                " The owner also replied to one or more pending model requests in guidance.owner_responses; use those responses before continuing."
-            } else {
-                ""
-            };
-            format!(
-                "Live Guidance from the owner of this Turn\n{} Use review_of={review_of} and put each reply in review.guidance_answers as {{ guidance_id, answer }}.{response_note}\n{}",
-                guidance["instruction"].as_str().unwrap_or_default(),
-                serde_json::json!({"guidance":guidance}),
-            )
-        } else {
-            format!(
-                "Live Guidance reply from the owner of this Turn\nThe owner replied to one or more pending model requests in guidance.owner_responses. Use those responses before continuing.\n{}",
-                serde_json::json!({"guidance":guidance}),
-            )
-        };
+        let text = format!(
+            "Live Guidance from this Turn\n{} Use review_of={review_of} and persist replies to unanswered owner messages in review.guidance_answers. Model requests in the thread are context, not owner messages to answer.\n{}",
+            guidance["instruction"].as_str().unwrap_or_default(),
+            serde_json::json!({"guidance":guidance}),
+        );
         let meta = result.meta.get_or_insert_with(|| MetaObject(Default::default()));
         meta.0.insert("guidance".into(), guidance);
         result.content.insert(0, ContentBlock::text(text));
@@ -423,7 +409,7 @@ impl ServerHandler for DeveloperServer {
             {
                 Self::prepend_live_guidance(&mut result, guidance, correlation_value.as_ref());
             }
-            let cleanup_errors = crate::turn_resources::reconcile(&self.runner.config_dir).await;
+            let cleanup_errors = crate::turn_resources::reconcile(&self.runner).await;
             crate::server::notify_repository_outputs(&self.runner);
             let resources = crate::turn_resources::snapshot(&self.runner.config_dir, &self.runner.leases, cleanup_errors).await;
             let mut rows = vec!["Resources: PID | process | RSS MiB | CPU% (one core) | service; ? = no prior sample".to_owned()];
@@ -455,7 +441,7 @@ impl ServerHandler for DeveloperServer {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         let error_resources = if result.is_err() {
-            let errors = crate::turn_resources::reconcile(&self.runner.config_dir).await;
+            let errors = crate::turn_resources::reconcile(&self.runner).await;
             Some(crate::turn_resources::snapshot(&self.runner.config_dir, &self.runner.leases, errors).await)
         } else { None };
         result.map_err(|mut error| {

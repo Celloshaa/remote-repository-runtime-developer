@@ -243,7 +243,7 @@ impl Observer {
                                                 .is_some_and(|id| pages.lock().expect("Browser pages").is_owned(id)) {
                                             let config = observer_config.clone();
                                             tokio::spawn(async move {
-                                                if let Err(error) = super::linux_browser::reconcile_ended_targets(&config).await {
+                                                if let Err(error) = super::linux_browser::reconcile_ended_targets(&config, None).await {
                                                     eprintln!("BROWSER_TURN_CLEANUP_FAILED: {error:#}");
                                                 }
                                             });

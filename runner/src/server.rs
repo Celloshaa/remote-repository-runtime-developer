@@ -480,7 +480,7 @@ async fn serve_instance(
     // Recovery uses existing persisted ownership, not a timer or idle timeout.
     let recovery_runner = Arc::clone(&runner);
     tokio::spawn(async move {
-        for error in crate::turn_resources::reconcile(&recovery_runner.config_dir).await {
+        for error in crate::turn_resources::reconcile(&recovery_runner).await {
             eprintln!("TURN_RESOURCE_CLEANUP_FAILED: {error}");
         }
     });
@@ -2328,9 +2328,9 @@ fn owner_history_route(
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OwnerGuidanceInput {
+    message_id: Option<String>,
     owner_text: String,
     close_after_response: bool,
-    reply_to: Option<String>,
 }
 
 async fn owner_guidance_send_route(runner: &Runner, request: Request<Incoming>) -> Response<HttpBody> {
@@ -2348,12 +2348,7 @@ async fn owner_guidance_send_route(runner: &Runner, request: Request<Incoming>) 
             .map_err(|error| anyhow::anyhow!("Guidance request body could not be read: {error}"))?.to_bytes();
         let input: OwnerGuidanceInput = serde_json::from_slice(&bytes)?;
         let history = crate::repository_history::RepositoryHistory::open(&runner.config_dir, &root)?;
-        let record = if let Some(reply_to) = input.reply_to.as_deref() {
-            if input.close_after_response { anyhow::bail!("close_after_response is only valid for owner-to-model Guidance"); }
-            history.reply_to_owner_input_request(conversation, turn, reply_to, &input.owner_text, crate::activity::now())?
-        } else {
-            history.append_guidance(conversation, turn, &input.owner_text, input.close_after_response, crate::activity::now())?
-        };
+        let record = history.append_guidance_once(conversation, turn, &input.owner_text, input.close_after_response, crate::activity::now(), &input.message_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()))?;
         if let Some((_, session)) = live { session.changed.notify_waiters(); }
         Ok::<_, anyhow::Error>(json!({"message":record}))
     }.await;
@@ -2606,7 +2601,7 @@ async fn owner_history_close_turn_route(
     })();
 
     if result.is_ok() {
-        for error in crate::turn_resources::reconcile(&runner.config_dir).await {
+        for error in crate::turn_resources::reconcile(runner).await {
             eprintln!("TURN_RESOURCE_CLEANUP_FAILED: {error}");
         }
     }
@@ -4226,17 +4221,18 @@ mod tests {
         let shutdown = CancellationToken::new();
         let task = tokio::spawn(accept(listener, runner, shutdown.clone()));
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let body = json!({"owner_text":"Use option A", "reply_to":request.guidance_id, "close_after_response":false});
+        let body = json!({"owner_text":"Use option A", "message_id":uuid::Uuid::new_v4().to_string(), "close_after_response":false});
         let foreign = client.post(&url).header("Origin", "https://foreign.test").json(&body).send().await.unwrap();
         assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
         let response = client.post(&url).json(&body).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::OK, "{}", response.text().await.unwrap());
-        assert_eq!(history.guidance(&turn.turn_id).unwrap()[0].answer_text.as_deref(), Some("Use option A"));
-        assert_eq!(client.post(&url).json(&body).send().await.unwrap().status(), StatusCode::BAD_REQUEST);
+        assert_eq!(history.guidance(&turn.turn_id).unwrap()[1].owner_text, "Use option A");
+        assert_eq!(client.post(&url).json(&body).send().await.unwrap().status(), StatusCode::OK);
+        assert_eq!(history.guidance(&turn.turn_id).unwrap().len(), 2, "idempotent owner send");
         let (resumed, created) = history.ensure_turn("chat", Some("resume"), Some(b"continue"), 4, None).unwrap();
         assert!(!created);
         assert_eq!(resumed.turn_id, turn.turn_id);
-        assert!(history.deliver_owner_responses(&turn.turn_id, "next-result").unwrap().is_some());
+        assert!(history.deliver_guidance(&turn.turn_id, "next-result").unwrap().is_some());
         shutdown.cancel();
         task.await.unwrap().unwrap();
         std::fs::remove_dir_all(root).unwrap();

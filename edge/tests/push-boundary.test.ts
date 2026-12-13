@@ -159,6 +159,10 @@ test('Runner push rejects wrong channel and prunes expired push endpoints', asyn
 test('semantic notifications identify the branch, summarize the event and open the exact Turn', () => {
   for (const kind of ['turn.started', 'turn.completed', 'owner.input_required', 'model.responded'] as const) {
     const notification = eventNotification({event_id: 'fixture-event', kind, project: 'Fixture', branch: 'feature/alpha', summary: 'Please confirm the new layout before I continue.', conversation_id: 'conversation-a', turn_id: 'turn-a'}, 'https://developer.example.test', 'developer');
+    assert.equal(notification.tag, 'turn:developer:turn-a');
+    const reply = new URL(notification.reply_url, 'https://developer.example.test');
+    assert.equal(reply.pathname, '/r/developer/history');
+    assert.equal(reply.searchParams.get('turn_id'), 'turn-a');
     assert.match(notification.title, /Fixture · feature\/alpha/);
     assert.equal(notification.body, 'Please confirm the new layout before I continue.');
     const route = new URLSearchParams(new URL(notification.url).hash.split('?')[1]);

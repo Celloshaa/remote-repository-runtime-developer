@@ -2,7 +2,8 @@
 use std::{collections::HashMap, path::Path, sync::{Mutex, OnceLock}, time::Instant};
 use serde_json::{Value, json};
 
-pub(crate) async fn reconcile(config: &Path) -> Vec<String> {
+pub(crate) async fn reconcile(runner: &crate::server::Runner) -> Vec<String> {
+    let config = &runner.config_dir;
     let mut errors = Vec::new();
     match crate::workspace::list(config) {
         Ok(workspaces) => for workspace in workspaces {
@@ -15,8 +16,11 @@ pub(crate) async fn reconcile(config: &Path) -> Vec<String> {
         Err(error) => errors.push(format!("Resource ownership discovery: {error:#}")),
     }
     #[cfg(target_os = "linux")]
-    if let Err(error) = crate::linux_browser::reconcile_ended_targets(config).await {
-        errors.push(format!("Browser cleanup: {error:#}"));
+    {
+        let live_workspaces = runner.leases.live_leases().iter().map(|lease| lease.canonical_repository.clone()).collect();
+        if let Err(error) = crate::linux_browser::reconcile_ended_targets(config, Some(&live_workspaces)).await {
+            errors.push(format!("Browser cleanup: {error:#}"));
+        }
     }
     errors
 }
@@ -48,16 +52,21 @@ pub(crate) async fn quiesce_idle_resources(runner: &crate::server::Runner, now: 
             }
             Ok(false)
         })();
-        match pending_owner {
-            Ok(true) => continue,
+        let waiting = match pending_owner {
+            Ok(waiting) => waiting,
             Err(error) => { errors.push(format!("Owner-input resource ownership: {error:#}")); continue; },
-            Ok(false) => {}
-        }
+        };
         // Durable downstream tasks may still need their provider connection.
         match crate::task_bridge::pending_awareness(&runner.config_dir, &lease.canonical_repository) {
             Ok(tasks) if tasks.iter().any(|task| !task.task.status().is_terminal()) => continue,
             Err(error) => { errors.push(format!("Provider task ownership: {error:#}")); continue; },
             _ => {}
+        }
+        if waiting {
+            // Preserve the owner's live pages, not an idle MCP child heap.
+            lease.runtime.close_providers().await;
+            lease.activity.changed.notify_waiters();
+            continue;
         }
         #[cfg(target_os = "linux")]
         {

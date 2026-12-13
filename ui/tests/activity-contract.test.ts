@@ -52,7 +52,7 @@ test('model replies and tool activity show aging timestamps using the existing C
   assert.match(console, /now=\{clock\(\)\}/);
   assert.match(console, /relativeAge\(item\(\)\.occurred_at, clock\(\)\)/);
   assert.match(console, /relativeAge\(item\.occurred_at, clock\(\)\)/);
-  assert.match(guidance, /messageTime\(message\(\)\.answered_at\)/);
+  assert.match(guidance, /messageTime\(message\(\)\.at\)/);
   assert.match(guidance, /relativeAge\(at, props\.now\)/);
   assert.doesNotMatch(guidance, /setInterval|new EventSource|new WebSocket/);
 });

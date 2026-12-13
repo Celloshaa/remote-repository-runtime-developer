@@ -132,6 +132,8 @@ export function eventNotification(event: PushEvent, publicOrigin: string, slug: 
     title: `${labels[event.kind]} · ${context}`,
     body: event.summary?.trim() || `${labels[event.kind]} in ${context}. Open this Turn for details.`,
     url: route.toString(),
+    tag: `turn:${slug}:${event.turn_id}`,
+    reply_url: `/r/${encodeURIComponent(slug)}/history?${new URLSearchParams({project:event.project,conversation_id:event.conversation_id,turn_id:event.turn_id,action:'guidance'})}`,
   };
 }
 
@@ -171,7 +173,7 @@ async function listSubscriptions(env: PushEnvironment, slug: string): Promise<Ar
 
 async function fanout(env: PushEnvironment, slug: string, event: PushEvent): Promise<void> {
   const notification = eventNotification(event, env.PUBLIC_ORIGIN, slug);
-  const topic = (await sha256(event.event_id)).slice(0, 32);
+  const topic = (await sha256(notification.tag)).slice(0, 32);
   for (const { key, subscription } of await listSubscriptions(env, slug)) {
     const vapid = await loadVapidByPublicKey(env, subscription.vapid_public_key);
     if (!vapid) continue;

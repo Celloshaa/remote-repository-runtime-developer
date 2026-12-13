@@ -1790,7 +1790,7 @@ impl Runtime {
         processes
     }
 
-    pub async fn close(&self) {
+    pub(crate) async fn close_providers(&self) {
         let mut children = Vec::new();
         for provider in self.providers.values() {
             for state in provider.all_states().await {
@@ -1809,6 +1809,13 @@ impl Runtime {
                 *state = ProviderState::NotStarted;
             }
         }
+        join_all(children.into_iter().map(|child| async move {
+            child.close().await;
+        }))
+        .await;
+    }
+    pub async fn close(&self) {
+        self.close_providers().await;
         let proxy_contexts = {
             let mut pages = self.browser_pages.lock().await;
             let contexts = pages
@@ -1821,10 +1828,6 @@ impl Runtime {
         for context in proxy_contexts {
             let _ = dispose_browser_proxy_context(context).await;
         }
-        join_all(children.into_iter().map(|child| async move {
-            child.close().await;
-        }))
-        .await;
     }
 
     async fn invalidate_provider_if_current(&self, name: &str, current: &Arc<ProviderReady>) {

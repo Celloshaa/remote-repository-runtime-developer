@@ -59,19 +59,7 @@ pub(crate) fn result_guidance(runner: &Runner, correlation: Option<&Value>) -> R
     } else {
         history.deliver_guidance(turn, event)?
     };
-    let owner_responses = if finalization {
-        history.claimed_owner_responses(turn, event)?
-    } else {
-        history.deliver_owner_responses(turn, event)?
-    };
-    if guidance.is_none() && owner_responses.is_none() {
-        return Ok(None);
-    }
-    let mut payload = guidance.unwrap_or_else(|| json!({"thread":[],"close_after_response":false}));
-    if let Some(owner_responses) = owner_responses {
-        payload["owner_responses"] = owner_responses;
-    }
-    Ok(Some(payload))
+    Ok(guidance)
 }
 
 fn publish_post_tool_correlation(
@@ -4404,8 +4392,6 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
             session.changed.notify_waiters();
             let message = if event.starts_with("guidance-owner-input:") {
                 "This Turn is waiting for the owner's reply in Live Guidance and cannot be finalized or closed. Continue independent work; otherwise wait without polling. Resume this same Conversation and Turn when the owner replies. Only explicit owner cancellation or takeover ends waiting work."
-            } else if event.starts_with("guidance-owner-response:") {
-                "This Turn is still active. The owner's reply to a pending Live Guidance request is attached to this result; review it and retry finalization."
             } else {
                 "This Turn is still active. Reply to the pending Live Guidance and retry finalization with review.guidance_answers."
             };
@@ -4736,22 +4722,21 @@ for line in sys.stdin:
         let (waiting, correlation) = finalize(final_args.clone()).await;
         assert_eq!(waiting["isError"], true);
         assert_eq!(history.turn(&work.id, turn).unwrap().unwrap().status, "active");
-        let request = history.guidance(turn).unwrap().into_iter()
-            .find(|record| record.direction == "model_to_owner").unwrap();
-        history.reply_to_owner_input_request(&work.id, turn, &request.guidance_id,
-            "Confirmed", crate::activity::now()).unwrap();
+        history.append_guidance(&work.id, turn, "Confirmed", false, crate::activity::now()).unwrap();
         final_args["review_of"] = correlation.unwrap()["linked_event_id"].clone();
         final_args["review"]["guidance_answers"] = json!([]);
         let (delivery, correlation) = finalize(final_args.clone()).await;
         assert_eq!(delivery["isError"], true);
         let correlation = correlation.unwrap();
-        assert!(history.claimed_owner_responses(turn, correlation["linked_event_id"].as_str().unwrap()).unwrap().is_some());
+        assert!(history.claimed_guidance(turn, correlation["linked_event_id"].as_str().unwrap()).unwrap().is_some());
         final_args["review_of"] = correlation["linked_event_id"].clone();
+        let reply = history.guidance(turn).unwrap().into_iter().find(|row| row.direction == "owner_to_model" && row.answer_text.is_none()).unwrap();
+        final_args["review"]["guidance_answers"] = json!([{"guidance_id":reply.guidance_id,"answer":"Confirmed; closing the Turn."}]);
         let (completed, _) = finalize(final_args).await;
         assert_eq!(completed["structuredContent"]["closed"], true, "{completed}");
         assert_eq!(history.turn(&work.id, turn).unwrap().unwrap().status, "completed");
         assert!(history.guidance(turn).unwrap().iter().any(|record| {
-            record.direction == "model_to_owner" && record.answer_text.as_deref() == Some("Confirmed")
+            record.direction == "owner_to_model" && record.owner_text == "Confirmed"
         }));
         assert!(history.append_guidance(&work.id, turn, "Too late", false, crate::activity::now()).is_err());
         let closed = outcome_value(dispatch_native(&runner,&call(CLOSE_REPOSITORY,json!({
@@ -5167,17 +5152,18 @@ for line in sys.stdin:
             kind: "review", tool: None, summary: "Need owner clarification", status: Some("success"),
             request_preview: None, result_preview: None, detail: None,
         }, &["Which option should I use?"]).unwrap();
-        let request = history.guidance(&turn.turn_id).unwrap().remove(0);
         assert!(crate::turn_resources::quiesce_idle_resources(&runner, std::time::Instant::now() + grace * 100, grace).await.is_empty());
-        assert!(!a.runtime.provider_processes().await.is_empty(), "owner waiting has no resource deadline");
-        history.reply_to_owner_input_request(&turn.conversation_id, &turn.turn_id, &request.guidance_id, "Option A", 4).unwrap();
-        history.deliver_owner_responses(&turn.turn_id, "idle-owner-response").unwrap();
+        assert!(a.runtime.provider_processes().await.is_empty(), "owner waiting retains pages, not idle provider processes");
+        history.append_guidance(&turn.conversation_id, &turn.turn_id, "Option A", false, 4).unwrap();
+        history.deliver_guidance(&turn.turn_id, "idle-owner-response").unwrap();
         assert!(history.has_pending_owner_input(&turn.turn_id).unwrap(), "unreviewed replies retain resources too");
         history.append_log_item_auto(crate::repository_history::AutoLogItemWrite {
             item_id: "review:idle-owner-response", turn_id: &turn.turn_id, occurred_at: 5,
             kind: "review", tool: None, summary: "Owner reply consumed", status: Some("success"),
             request_preview: None, result_preview: None, detail: None,
         }).unwrap();
+        let reply = history.guidance(&turn.turn_id).unwrap().into_iter().find(|row| row.direction == "owner_to_model").unwrap();
+        history.answer_guidance(&turn.turn_id, "idle-owner-response", &json!({"guidance_answers":[{"guidance_id":reply.guidance_id,"answer":"Received"}]}), 5).unwrap();
         assert!(!history.has_pending_owner_input(&turn.turn_id).unwrap());
         drop(a.execution.enter_foreground().unwrap());
         assert!(crate::turn_resources::quiesce_idle_resources(&runner, std::time::Instant::now() + grace, grace).await.is_empty());

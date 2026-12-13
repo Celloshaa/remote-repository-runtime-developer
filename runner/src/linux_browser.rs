@@ -360,7 +360,7 @@ pub(crate) async fn close_turn_targets(config: &Path, repository: &Path, session
 }
 
 /// Reconcile only recorded ownership against durable Turn state; never infer ownership.
-pub(crate) fn reconcile_ended_targets(config: &Path) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+pub(crate) fn reconcile_ended_targets<'a>(config: &'a Path, live_workspaces: Option<&'a std::collections::HashSet<std::path::PathBuf>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
     // Observer startup can schedule descendant cleanup. Give that recursive
     // async dependency an explicit Send boundary for the existing runtime.
     Box::pin(async move {
@@ -377,7 +377,11 @@ pub(crate) fn reconcile_ended_targets(config: &Path) -> std::pin::Pin<Box<dyn st
     for page in pages {
         let history = crate::repository_history::RepositoryHistory::open(config, &page.owner.repository)?;
         let turn = history.turn(&page.owner.session, &page.owner.turn_id)?;
-        if turn.is_none_or(|turn| turn.status != "active") {
+        // A stopped Runner has no live lease. Preserve only a genuine owner exchange;
+        // other recorded disposable tabs no longer have an executing owner.
+        let preserve = turn.is_some_and(|turn| turn.status == "active")
+            && (live_workspaces.is_none_or(|roots| roots.contains(&page.owner.repository)) || history.has_pending_owner_input(&page.owner.turn_id)?);
+        if !preserve {
             if let Err(error) = close_target(browser, &page.target).await {
                 failures.push(format!("{}: {error:#}", page.target));
             }
@@ -975,6 +979,24 @@ mod tests {
             stage.set("persistent cookie verification/final Chrome shutdown");
             let cookies = cdp(&mut second_socket, 3, "Storage.getCookies", serde_json::json!({})).await;
             assert!(cookies["cookies"].as_array().unwrap().iter().any(|cookie| cookie["name"] == "developer_profile_fixture" && cookie["value"] == "retained"));
+            // Stopped Runner ownership: reclaim abandoned active pages, preserve genuine owner waits.
+            let orphan = cdp(&mut second_socket, 40, "Target.createTarget", serde_json::json!({"url":"about:blank"})).await;
+            let orphan = orphan["targetId"].as_str().unwrap();
+            claim(orphan, "fixture", &fixture_turn.turn_id, &root, Some("fixture")).await.unwrap();
+            let no_leases = std::collections::HashSet::new();
+            reconcile_ended_targets(&root, Some(&no_leases)).await.unwrap();
+            let targets = cdp(&mut second_socket, 41, "Target.getTargets", serde_json::json!({})).await;
+            assert!(!targets["targetInfos"].as_array().unwrap().iter().any(|target| target["targetId"] == orphan));
+            history.append_review_with_owner_input_requests("fixture", crate::repository_history::AutoLogItemWrite {
+                item_id:"review:waiting",turn_id:&fixture_turn.turn_id,occurred_at:3,kind:"review",tool:None,
+                summary:"Need owner input",status:Some("success"),request_preview:None,result_preview:None,detail:None,
+            }, &["Confirm the fixture"]).unwrap();
+            let waiting = cdp(&mut second_socket, 42, "Target.createTarget", serde_json::json!({"url":"about:blank"})).await;
+            let waiting = waiting["targetId"].as_str().unwrap();
+            claim(waiting, "fixture", &fixture_turn.turn_id, &root, Some("fixture")).await.unwrap();
+            reconcile_ended_targets(&root, Some(&no_leases)).await.unwrap();
+            let targets = cdp(&mut second_socket, 43, "Target.getTargets", serde_json::json!({})).await;
+            assert!(targets["targetInfos"].as_array().unwrap().iter().any(|target| target["targetId"] == waiting));
             second_socket.send(tokio_tungstenite::tungstenite::Message::Text("{\"id\":4,\"method\":\"Browser.close\"}".into())).await.unwrap();
             let mut browser = state().lock().await.take().unwrap();
             browser.child.as_mut().unwrap().wait().await.unwrap();

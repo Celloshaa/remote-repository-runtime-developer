@@ -3358,7 +3358,7 @@
                 "type": "string"
               },
               "owner_input_requests": {
-                "description": "Required route whenever you need owner input, clarification or approval during an active Turn: ask through review.owner_input_requests in Live Guidance. Do not ask by ending the host chat or opening another Turn. Owner replies continue this same Turn. Continue independent work; otherwise wait without polling or a deadline. Finalize/close is blocked while owner input is pending. Omit when no owner input is needed.",
+                "description": "Required route whenever you need owner input, clarification or approval during an active Turn: ask through review.owner_input_requests in Live Guidance. Do not ask by ending the host chat or opening another Turn. Owner replies continue this same Turn; one message can answer all preceding requests. Continue independent work; otherwise wait without polling or a deadline. Finalize/close is blocked while owner input is pending. Omit when no owner input is needed.",
                 "items": {
                   "additionalProperties": false,
                   "properties": {
@@ -3612,7 +3612,7 @@
                 "type": "string"
               },
               "owner_input_requests": {
-                "description": "Required route whenever you need owner input, clarification or approval during an active Turn: ask through review.owner_input_requests in Live Guidance. Do not ask by ending the host chat or opening another Turn. Owner replies continue this same Turn. Continue independent work; otherwise wait without polling or a deadline. Finalize/close is blocked while owner input is pending. Omit when no owner input is needed.",
+                "description": "Required route whenever you need owner input, clarification or approval during an active Turn: ask through review.owner_input_requests in Live Guidance. Do not ask by ending the host chat or opening another Turn. Owner replies continue this same Turn; one message can answer all preceding requests. Continue independent work; otherwise wait without polling or a deadline. Finalize/close is blocked while owner input is pending. Omit when no owner input is needed.",
                 "items": {
                   "additionalProperties": false,
                   "properties": {
@@ -3926,7 +3926,7 @@
                 "type": "string"
               },
               "owner_input_requests": {
-                "description": "Required route whenever you need owner input, clarification or approval during an active Turn: ask through review.owner_input_requests in Live Guidance. Do not ask by ending the host chat or opening another Turn. Owner replies continue this same Turn. Continue independent work; otherwise wait without polling or a deadline. Finalize/close is blocked while owner input is pending. Omit when no owner input is needed.",
+                "description": "Required route whenever you need owner input, clarification or approval during an active Turn: ask through review.owner_input_requests in Live Guidance. Do not ask by ending the host chat or opening another Turn. Owner replies continue this same Turn; one message can answer all preceding requests. Continue independent work; otherwise wait without polling or a deadline. Finalize/close is blocked while owner input is pending. Omit when no owner input is needed.",
                 "items": {
                   "additionalProperties": false,
                   "properties": {
