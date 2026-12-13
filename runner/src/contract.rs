@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 4508d78c1573b65fe535a4898534d98afd0b29f268c6d44f6613766d2adfe31f
+// sha256: bdbae243dd7d823b7df65f0cbf94c580f85f062c2c8206630b67f251d99e4615
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "4508d78c1573b65fe535a4898534d98afd0b29f268c6d44f6613766d2adfe31f";
+    "bdbae243dd7d823b7df65f0cbf94c580f85f062c2c8206630b67f251d99e4615";
 pub const RELEASE_VERSION: &str = "2.5.24";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
@@ -233,7 +233,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "4508d78c1573b65fe535a4898534d98afd0b29f268c6d44f6613766d2adfe31f",
+        "contract_sha256": "bdbae243dd7d823b7df65f0cbf94c580f85f062c2c8206630b67f251d99e4615",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.24"
       }
@@ -6018,7 +6018,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               "type": "string"
             },
             "owner_input_requests": {
-              "description": "Required route whenever you need owner input, clarification or approval during an active Turn: ask through review.owner_input_requests in Live Guidance. Do not ask by ending the host chat or opening another Turn. Owner replies continue this same Turn. Continue independent work; otherwise wait without polling or a deadline. Finalize/close is blocked while owner input is pending. Omit when no owner input is needed.",
+              "description": "Required route whenever you need owner input, clarification or approval during an active Turn: ask through review.owner_input_requests in Live Guidance. Do not ask by ending the host chat or opening another Turn. Owner replies continue this same Turn; one message can answer all preceding requests. Continue independent work; otherwise wait without polling or a deadline. Finalize/close is blocked while owner input is pending. Omit when no owner input is needed.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
@@ -6273,7 +6273,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               "type": "string"
             },
             "owner_input_requests": {
-              "description": "Required route whenever you need owner input, clarification or approval during an active Turn: ask through review.owner_input_requests in Live Guidance. Do not ask by ending the host chat or opening another Turn. Owner replies continue this same Turn. Continue independent work; otherwise wait without polling or a deadline. Finalize/close is blocked while owner input is pending. Omit when no owner input is needed.",
+              "description": "Required route whenever you need owner input, clarification or approval during an active Turn: ask through review.owner_input_requests in Live Guidance. Do not ask by ending the host chat or opening another Turn. Owner replies continue this same Turn; one message can answer all preceding requests. Continue independent work; otherwise wait without polling or a deadline. Finalize/close is blocked while owner input is pending. Omit when no owner input is needed.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
@@ -6575,7 +6575,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               "type": "string"
             },
             "owner_input_requests": {
-              "description": "Required route whenever you need owner input, clarification or approval during an active Turn: ask through review.owner_input_requests in Live Guidance. Do not ask by ending the host chat or opening another Turn. Owner replies continue this same Turn. Continue independent work; otherwise wait without polling or a deadline. Finalize/close is blocked while owner input is pending. Omit when no owner input is needed.",
+              "description": "Required route whenever you need owner input, clarification or approval during an active Turn: ask through review.owner_input_requests in Live Guidance. Do not ask by ending the host chat or opening another Turn. Owner replies continue this same Turn; one message can answer all preceding requests. Continue independent work; otherwise wait without polling or a deadline. Finalize/close is blocked while owner input is pending. Omit when no owner input is needed.",
               "items": {
                 "additionalProperties": false,
                 "properties": {

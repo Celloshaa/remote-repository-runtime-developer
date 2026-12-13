@@ -4213,7 +4213,6 @@ mod tests {
             kind: "review", tool: None, summary: "Need owner input", status: Some("success"),
             request_preview: None, result_preview: None, detail: None,
         }, &["Which option should I use?"]).unwrap();
-        let request = history.guidance(&turn.turn_id).unwrap().remove(0);
         let runner = protocol_test_runner_at(root.clone());
         assert!(runner.leases.live_leases().is_empty());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

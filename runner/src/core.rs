@@ -116,6 +116,10 @@ impl CoreRuntime {
         self.runtime.provider_processes().await
     }
 
+    pub(crate) async fn close_providers(&self) {
+        self.runtime.close_providers().await;
+    }
+
     pub async fn close(&self) {
         self.runtime.close().await;
     }

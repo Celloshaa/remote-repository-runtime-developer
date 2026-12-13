@@ -3153,7 +3153,6 @@ mod tests {
                 &["Need the current value"],
             )
             .unwrap());
-        let request = history.guidance(&turn.turn_id).unwrap().remove(0);
         history
             .append_guidance("chat", &turn.turn_id, "42", false, 4)
             .unwrap();
