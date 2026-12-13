@@ -7,7 +7,7 @@ use std::{
     convert::Infallible,
     ffi::OsString,
     fmt::Write as _,
-    path::{Path, PathBuf},
+    path::Path,
     sync::OnceLock,
 };
 
@@ -17,7 +17,7 @@ use http_body_util::{BodyExt as _, StreamBody};
 use hyper::{
     body::Incoming,
     client::conn::http1,
-    header::{HeaderName, HeaderValue, CONNECTION, HOST, ORIGIN, UPGRADE},
+    header::{HeaderName, HeaderValue, CONNECTION, HOST as HOST_HEADER, ORIGIN, UPGRADE},
     Request, Response, StatusCode,
 };
 use hyper_util::rt::TokioIo;
@@ -297,7 +297,7 @@ pub(crate) async fn proxy(
     strip_owner_headers(request.headers_mut());
     request
         .headers_mut()
-        .insert(HOST, format!("127.0.0.1:{}", host.port).parse()?);
+        .insert(HOST_HEADER, format!("127.0.0.1:{}", host.port).parse()?);
     request.headers_mut().insert(
         HeaderName::from_static(TOKEN_HEADER),
         HeaderValue::from_str(&host.token)?,

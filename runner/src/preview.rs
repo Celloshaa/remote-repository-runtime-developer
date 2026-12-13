@@ -987,7 +987,6 @@ mod tests {
             .unwrap()
             .to_owned();
         let listener = Listener {
-            browser: None,
             repository: std::env::temp_dir(),
             job: "fixture".into(),
             pid,
@@ -1073,7 +1072,6 @@ mod tests {
     #[test]
     fn preview_identity_tracks_logical_target_and_preserves_closed_state() {
         let a = Listener {
-            browser: None,
             repository: std::env::temp_dir(),
             job: uuid::Uuid::new_v4().to_string(),
             pid: 1,

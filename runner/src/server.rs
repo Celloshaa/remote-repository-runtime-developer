@@ -746,7 +746,7 @@ async fn route(
         {
             Ok(response) => response,
             Err(error) => {
-                tracing::warn!(browser_id = %id, error = %error, "Browser projection unavailable");
+                eprintln!("Browser projection unavailable for {id}: {error:#}");
                 json_response(
                     StatusCode::NOT_FOUND,
                     &json!({"error":"PreviewUnavailable","message":"Browser preview is unavailable."}),
