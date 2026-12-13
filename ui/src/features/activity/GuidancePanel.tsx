@@ -89,7 +89,7 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
     <div class="guidance-thread" role="log" aria-label="Guidance messages">
       <Show when={!thread().length && !props.active}><p class="guidance-empty">No messages for this Turn.</p></Show>
       <For each={guidanceMessageIds()}>{(guidanceId, localIndex) => {
-        const message = createMemo(previous => messages().find(item => item.id === guidanceId) ?? previous, messages()[localIndex()]!);
+        const message = createMemo<ReturnType<typeof messages>[number]>(previous => messages().find(item => item.id === guidanceId) ?? previous, messages()[localIndex()]!);
         return <div class={`guidance-message ${message().model ? 'guidance-model' : 'guidance-owner'}`}>
           <strong>{message().model ? 'Model' : 'You'}</strong>
           <p dir="auto">{message().text}</p>{messageTime(message().at)}
