@@ -498,7 +498,7 @@ mod tests {
         let result = DeveloperServer::stamp_reviews(result, "fixture", "invoke", Some(&correlation));
         let encoded = serde_json::to_value(result).unwrap();
         let first = encoded["content"][0]["text"].as_str().unwrap();
-        assert!(first.starts_with("Live Guidance from the owner"));
+        assert!(first.starts_with("Live Guidance from this Turn"));
         assert!(first.contains("Check the popup first"));
         assert!(first.contains("review_of=original-result"));
         assert_eq!(encoded["_meta"]["guidance"], guidance);
