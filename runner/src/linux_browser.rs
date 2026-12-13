@@ -952,14 +952,15 @@ mod tests {
             assert!(ids.contains(user_id), "user-owned tab was closed");
             assert_eq!(owned_targets("fixture").await.unwrap(), [tab_id.clone()].into(), "Turn cleanup left an owned popup behind");
             let previews = crate::preview::list(&root, None, &tokio_util::sync::CancellationToken::new()).await.unwrap();
+            let tab_url = format!("{origin}/new-tab");
             let preview = previews["previews"].as_array().unwrap().iter()
-                .find(|preview| preview["target_id"] == tab_id).unwrap();
+                .find(|preview| preview["kind"] == "browser" && preview["local_url"] == tab_url).unwrap();
             let preview_id = preview["id"].as_str().unwrap().to_owned();
             crate::preview::close_browser_tab(&root, &preview_id, &tokio_util::sync::CancellationToken::new()).await.unwrap();
             let remaining = cdp(&mut first_socket, 20, "Target.getTargets", serde_json::json!({})).await;
             assert!(remaining["targetInfos"].as_array().unwrap().iter().all(|target| target["targetId"] != tab_id));
             let previews = crate::preview::list(&root, None, &tokio_util::sync::CancellationToken::new()).await.unwrap();
-            assert!(previews["previews"].as_array().unwrap().iter().all(|preview| preview["target_id"] != tab_id));
+            assert!(previews["previews"].as_array().unwrap().iter().all(|preview| preview["id"] != preview_id && preview["local_url"] != tab_url));
             stage.set("cookie persistence write/first Chrome shutdown");
             let expires = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 86400;
             cdp(&mut first_socket, 1, "Storage.setCookies", serde_json::json!({"cookies":[{"name":"developer_profile_fixture","value":"retained","domain":"localhost","path":"/","expires":expires}]})).await;
