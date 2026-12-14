@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 3829854a004a3ac99dc550268762ef29fed8d91ebaeeddb920989931afe8a7d3
+// sha256: e1aa9c8eb2ef79e162dcec10ce88d9655a387f5a8ba43942a15146aa825e9489
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "3829854a004a3ac99dc550268762ef29fed8d91ebaeeddb920989931afe8a7d3";
+export const CONTRACT_SHA256 = "e1aa9c8eb2ef79e162dcec10ce88d9655a387f5a8ba43942a15146aa825e9489";
 export const RELEASE_VERSION = "2.5.27";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
@@ -146,7 +146,7 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "3829854a004a3ac99dc550268762ef29fed8d91ebaeeddb920989931afe8a7d3",
+        "contract_sha256": "e1aa9c8eb2ef79e162dcec10ce88d9655a387f5a8ba43942a15146aa825e9489",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.27"
       }
@@ -3770,6 +3770,7 @@ export const PUBLIC_TOOLS = [
                       "allowed_actions": {
                         "items": {
                           "enum": [
+                            "install",
                             "update",
                             "enable",
                             "disable",
@@ -8220,7 +8221,7 @@ export type ManageSkillsInput =
   | ManageSkillsInputReinstall
   | ManageSkillsInputBaseline;
 
-export type ManageSkillsOutputVariant1SkillsItemAllowedActionsItem = "update" | "enable" | "disable" | "remove" | "reinstall";
+export type ManageSkillsOutputVariant1SkillsItemAllowedActionsItem = "install" | "update" | "enable" | "disable" | "remove" | "reinstall";
 
 export type ManageSkillsOutputVariant1SkillsItemBlockedActionsItemAction = "update" | "enable" | "disable" | "remove" | "reinstall";
 
@@ -8884,7 +8885,7 @@ export interface OwnerCapabilitiesResponseMcpServersItem {
   "transport": OwnerCapabilitiesResponseMcpServersItemTransport;
 }
 
-export type OwnerCapabilitiesResponseSkillsItemAllowedActionsItem = "update" | "enable" | "disable" | "remove" | "reinstall";
+export type OwnerCapabilitiesResponseSkillsItemAllowedActionsItem = "install" | "update" | "enable" | "disable" | "remove" | "reinstall";
 
 export type OwnerCapabilitiesResponseSkillsItemBlockedActionsItemAction = "update" | "enable" | "disable" | "remove" | "reinstall";
 

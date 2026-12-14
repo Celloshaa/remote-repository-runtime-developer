@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 3829854a004a3ac99dc550268762ef29fed8d91ebaeeddb920989931afe8a7d3
+// sha256: e1aa9c8eb2ef79e162dcec10ce88d9655a387f5a8ba43942a15146aa825e9489
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "3829854a004a3ac99dc550268762ef29fed8d91ebaeeddb920989931afe8a7d3";
+    "e1aa9c8eb2ef79e162dcec10ce88d9655a387f5a8ba43942a15146aa825e9489";
 pub const RELEASE_VERSION: &str = "2.5.27";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
@@ -233,7 +233,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "3829854a004a3ac99dc550268762ef29fed8d91ebaeeddb920989931afe8a7d3",
+        "contract_sha256": "e1aa9c8eb2ef79e162dcec10ce88d9655a387f5a8ba43942a15146aa825e9489",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.27"
       }
@@ -3857,6 +3857,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                       "allowed_actions": {
                         "items": {
                           "enum": [
+                            "install",
                             "update",
                             "enable",
                             "disable",
@@ -11328,6 +11329,8 @@ impl ManageSkillsInput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ManageSkillsOutputVariant1SkillsItemAllowedActionsItem {
     #[default]
+    #[serde(rename = "install")]
+    Install,
     #[serde(rename = "update")]
     Update,
     #[serde(rename = "enable")]
@@ -13548,6 +13551,8 @@ impl OwnerCapabilitiesResponseMcpServersItem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum OwnerCapabilitiesResponseSkillsItemAllowedActionsItem {
     #[default]
+    #[serde(rename = "install")]
+    Install,
     #[serde(rename = "update")]
     Update,
     #[serde(rename = "enable")]
