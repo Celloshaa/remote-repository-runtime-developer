@@ -85,6 +85,8 @@ def scopes_invalidated_by_path(path: str) -> set[str]:
     if path in {"runner/src/contract.rs", "edge/src/contract.ts", "ui/src/types/contract.ts"}:
         scope = "runner" if path.startswith("runner/") else "ingress-ui"
         return {"generated", scope}
+    if path == "xtask/src/gates.rs":
+        return {"delivery"}
     if path.startswith("xtask/") or path.startswith("tools/xtask/"):
         return {"generated"}
     if path in {"Cargo.toml", "Cargo.lock"} or path.startswith("patches/"):

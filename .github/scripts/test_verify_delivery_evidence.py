@@ -100,6 +100,12 @@ class DeliveryEvidenceTests(unittest.TestCase):
             v.REQUIRED_SCOPES,
         )
 
+    def test_xtask_delivery_gate_invalidates_delivery_evidence(self) -> None:
+        self.assertEqual(
+            v.scopes_invalidated_by_path("xtask/src/gates.rs"),
+            {"delivery"},
+        )
+
 
     def test_repository_wiring_exposes_evidence_contract(self) -> None:
         root = __import__("pathlib").Path(__file__).resolve().parents[2]
@@ -126,6 +132,15 @@ class DeliveryEvidenceTests(unittest.TestCase):
         self.assertNotIn(
             "Targeted verification results can never satisfy the build prerequisite",
             skill,
+        )
+
+        xtask_gates = (root / "xtask/src/gates.rs").read_text(encoding="utf-8")
+        self.assertIn("complete reusable verification evidence", xtask_gates)
+        self.assertIn("verification_evidence_run_ids", xtask_gates)
+        self.assertIn("complete trusted coverage", xtask_gates)
+        self.assertNotIn(
+            "finalize version -> freeze exact SHA -> one full hosted verify -> one build",
+            xtask_gates,
         )
 
 if __name__ == "__main__":

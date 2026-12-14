@@ -2749,7 +2749,9 @@ pub fn verify_delivery_policy(root: &Path) -> Result<()> {
     for required in [
         "gitnexus_readiness",
         "smallest invalidated hosted gate",
-        "finalize version -> freeze exact SHA -> one full hosted verify -> one build",
+        "finalize version -> freeze exact SHA -> complete reusable verification evidence -> one build",
+        "candidate lineage",
+        "Unknown or cross-cutting",
         "deploy/promote same artifact -> one live acceptance -> release same accepted artifact",
         "GitHub MCP",
     ] {
@@ -2763,7 +2765,9 @@ pub fn verify_delivery_policy(root: &Path) -> Result<()> {
         "smallest invalidated hosted verification scope",
         "runner_test_filter",
         "finalize release/version metadata first",
-        "verify_scope=full",
+        "verification_evidence_run_ids",
+        "complete trusted coverage",
+        "conservative fallback",
         "Deploy/stage/promote that exact artifact",
     ] {
         if !agent_policy.contains(required) {
