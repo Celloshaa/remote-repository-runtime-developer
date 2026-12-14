@@ -16,7 +16,7 @@ on:
         required: true
         type: string
       verify_scope:
-        description: Verification scope; full is mandatory before build
+        description: Verification scope; use the smallest invalidated property, with full as the conservative fallback
         required: true
         type: choice
         default: full
@@ -24,8 +24,10 @@ on:
           - full
           - generated
           - linux-updater
+          - linux-components
           - runner
           - ingress-ui
+          - delivery
           - push-live
       runner_test_filter:
         description: Optional cargo test name/substring; valid only with verify_scope=runner
@@ -33,7 +35,12 @@ on:
         type: string
         default: ""
       verified_run_id:
-        description: Exact successful verify-full workflow run required by build mode
+        description: Legacy successful verify-full receipt; optional when verification_evidence_run_ids provides complete coverage
+        required: false
+        type: string
+        default: ""
+      verification_evidence_run_ids:
+        description: Comma/space-separated successful canonical verify runs whose reusable evidence collectively authorizes build
         required: false
         type: string
         default: ""
@@ -81,7 +88,7 @@ on:
         required: true
         type: string
       verify_scope:
-        description: Verification scope; full is mandatory before build
+        description: Verification scope; use the smallest invalidated property, with full as the conservative fallback
         required: false
         type: string
         default: full
@@ -91,7 +98,12 @@ on:
         type: string
         default: ""
       verified_run_id:
-        description: Exact successful verify-full workflow run required by build mode
+        description: Legacy successful verify-full receipt; optional when verification_evidence_run_ids provides complete coverage
+        required: false
+        type: string
+        default: ""
+      verification_evidence_run_ids:
+        description: Comma/space-separated successful canonical verify runs whose reusable evidence collectively authorizes build
         required: false
         type: string
         default: ""
@@ -135,13 +147,15 @@ env:
   VERIFY_SCOPE: ${{ inputs.verify_scope }}
   RUNNER_TEST_FILTER: ${{ inputs.runner_test_filter }}
   VERIFIED_RUN_ID: ${{ inputs.verified_run_id }}
+  VERIFICATION_EVIDENCE_RUN_IDS: ${{ inputs.verification_evidence_run_ids }}
+  DEVELOPER_EVIDENCE_SCHEMA: "1"
   PUSH_ACCEPTANCE_ORIGIN: ${{ inputs.push_acceptance_origin }}
   PUSH_ACCEPTANCE_RUNNER: ${{ inputs.push_acceptance_runner }}
   ARTIFACT_TRANSPORT: ${{ inputs.artifact_transport || 'actions' }}
 
 jobs:
   candidate:
-    name: ${{ inputs.mode == 'verify' && format('verify-{0}', inputs.verify_scope) || inputs.mode }}
+    name: ${{ inputs.mode == 'verify' && inputs.verify_scope == 'runner' && inputs.runner_test_filter != '' && 'verify-runner-filtered' || inputs.mode == 'verify' && format('verify-{0}', inputs.verify_scope) || inputs.mode }}
     if: ${{ inputs.mode != 'release' }}
     runs-on: ubuntu-22.04
     permissions:
@@ -160,6 +174,7 @@ jobs:
           VERIFY_SCOPE: ${{ inputs.verify_scope }}
           RUNNER_TEST_FILTER: ${{ inputs.runner_test_filter }}
           VERIFIED_RUN_ID: ${{ inputs.verified_run_id }}
+          VERIFICATION_EVIDENCE_RUN_IDS: ${{ inputs.verification_evidence_run_ids }}
         run: |
           case "$MODE" in
             verify|build) ;;
@@ -168,22 +183,34 @@ jobs:
           case "$ARTIFACT_TRANSPORT" in actions|release-asset) ;; *) exit 2 ;; esac
           if [ "$MODE" = verify ]; then
             case "$VERIFY_SCOPE" in
-              full|generated|linux-updater|runner|ingress-ui|push-live) ;;
+              full|generated|linux-updater|linux-components|runner|ingress-ui|delivery|push-live) ;;
               *) echo "Unsupported verify scope: $VERIFY_SCOPE" >&2; exit 2 ;;
             esac
             if [ -n "$RUNNER_TEST_FILTER" ] && [ "$VERIFY_SCOPE" != runner ]; then
               echo "runner_test_filter is valid only with verify_scope=runner" >&2
               exit 2
             fi
-          elif [ "$VERIFY_SCOPE" != full ] || [ -n "$RUNNER_TEST_FILTER" ]; then
-            echo "verify_scope/runner_test_filter apply only to verify mode" >&2
+          elif [ -n "$RUNNER_TEST_FILTER" ]; then
+            echo "runner_test_filter applies only to verify mode" >&2
             exit 2
           fi
           if [ "$MODE" = build ]; then
-            printf '%s' "$VERIFIED_RUN_ID" | grep -Eq '^[0-9]+$' || {
-              echo "verified_run_id is required for build mode" >&2
+            if [ -z "$VERIFIED_RUN_ID" ] && [ -z "$VERIFICATION_EVIDENCE_RUN_IDS" ]; then
+              echo "build requires verified_run_id or verification_evidence_run_ids" >&2
               exit 2
-            }
+            fi
+            if [ -n "$VERIFIED_RUN_ID" ]; then
+              printf '%s' "$VERIFIED_RUN_ID" | grep -Eq '^[0-9]+$' || {
+                echo "verified_run_id must be numeric" >&2
+                exit 2
+              }
+            fi
+            printf '%s' "$VERIFICATION_EVIDENCE_RUN_IDS" | tr ', ' '\n\n' | sed '/^$/d' | while read -r run_id; do
+              printf '%s' "$run_id" | grep -Eq '^[0-9]+$' || {
+                echo "verification_evidence_run_ids must contain only numeric run ids" >&2
+                exit 2
+              }
+            done
           fi
           printf '%s' "$SOURCE_SHA" | grep -Eq '^[0-9a-fA-F]{40}$'
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
@@ -217,44 +244,13 @@ jobs:
                   out.write(f"{key}={value}\n")
           PY
 
-      - name: Require prior exact-SHA verification
+      - name: Require complete verification evidence
         if: ${{ inputs.mode == 'build' }}
         env:
           GH_TOKEN: ${{ github.token }}
           VERIFIED_RUN_ID: ${{ inputs.verified_run_id }}
-        run: |
-          python3 - <<'PY'
-          import json, os, subprocess
-          repo = os.environ["GITHUB_REPOSITORY"]
-          sha = os.environ["DEVELOPER_SOURCE_SHA"].lower()
-          verified_run = os.environ["VERIFIED_RUN_ID"].strip()
-          run = json.loads(subprocess.check_output([
-              "gh", "api", f"repos/{repo}/actions/runs/{verified_run}"
-          ], text=True))
-          if (
-              str(run.get("id")) != verified_run
-              or str(run.get("head_sha", "")).lower() != sha
-              or run.get("path") not in {
-                  ".github/workflows/developer-delivery.yml",
-                  ".github/workflows/linux.yml",
-              }
-              or run.get("status") != "completed"
-              or run.get("conclusion") != "success"
-          ):
-              raise SystemExit("verified_run_id is not a successful canonical run for this exact source SHA")
-          jobs = json.loads(subprocess.check_output([
-              "gh", "api", f"repos/{repo}/actions/runs/{verified_run}/jobs?per_page=100"
-          ], text=True)).get("jobs", [])
-          if not any(
-              job.get("conclusion") == "success"
-              and str(job.get("name", "")).split("/")[-1].strip() == "verify-full"
-              for job in jobs
-          ):
-              raise SystemExit("verified_run_id does not contain a successful verify-full job")
-          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as out:
-              out.write(f"DEVELOPER_VERIFIED_RUN_ID={verified_run}\n")
-          print(f"verified_run_id={verified_run}")
-          PY
+          VERIFICATION_EVIDENCE_RUN_IDS: ${{ inputs.verification_evidence_run_ids }}
+        run: python3 .github/scripts/verify_delivery_evidence.py
 
       - name: Install pinned Rust
         if: ${{ inputs.mode == 'build' || (inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'generated' || inputs.verify_scope == 'runner')) }}
@@ -317,7 +313,7 @@ jobs:
             echo DEVELOPER_GENERATED_PATCH_END
           fi
           # Focused Runner feedback may use freshly synchronized derived types.
-          # The final full exact-SHA gate always requires those bytes committed.
+          # Build authorization separately requires current generated evidence when those bytes changed.
           if [ "${{ inputs.verify_scope }}" != runner ]; then git diff --exit-code; fi
 
       - name: Verify Linux updater
@@ -342,6 +338,16 @@ jobs:
           python3 desktop/packaging/linux/test_release_asset.py
           python3 desktop/packaging/linux/test_deploy_online_surface.py
 
+      - name: Verify immutable Linux components
+        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'linux-components') }}
+        run: |
+          python3 desktop/packaging/linux/build-components.py
+          rm -rf linux-components-work linux-components-artifact
+
+      - name: Verify delivery evidence policy
+        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'delivery') }}
+        run: python3 .github/scripts/test_verify_delivery_evidence.py
+
       - name: Install Browser display prerequisites
         if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || (inputs.verify_scope == 'runner' && inputs.runner_test_filter != 'native_mcp_inspector')) }}
         run: |
@@ -360,7 +366,7 @@ jobs:
           fi
 
       - name: Verify native GitHub MCP through Inspector
-        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || (inputs.verify_scope == 'runner' && inputs.runner_test_filter == 'native_mcp_inspector')) }}
+        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || (inputs.verify_scope == 'runner' && (inputs.runner_test_filter == '' || inputs.runner_test_filter == 'native_mcp_inspector'))) }}
         env:
           DEVELOPER_INSPECTOR_TOKEN: ${{ github.token }}
         run: |
@@ -532,6 +538,7 @@ jobs:
             echo "source_sha=$DEVELOPER_SOURCE_SHA"
             echo "artifact_transport=$ARTIFACT_TRANSPORT"
             echo "verified_run_id=$DEVELOPER_VERIFIED_RUN_ID"
+            echo "verification_evidence_run_ids=$DEVELOPER_VERIFICATION_EVIDENCE_RUN_IDS"
             echo "build_run_id=$GITHUB_RUN_ID"
             echo "artifact_id=${{ steps.upload.outputs.artifact-id || steps.release_asset.outputs.artifact_id }}"
             echo "artifact_digest=${{ steps.upload.outputs.artifact-digest || steps.release_asset.outputs.artifact_digest }}"

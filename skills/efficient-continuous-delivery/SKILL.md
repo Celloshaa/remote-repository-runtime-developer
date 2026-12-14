@@ -1,6 +1,6 @@
 ---
 name: efficient-continuous-delivery
-description: Mandatory stack-agnostic delivery workflow for software changes. Use the smallest invalidated hosted gate during iteration, finalize version metadata and freeze the exact SHA, then verify once, build once, deploy and release the same accepted artifact. Preserve required security, signing, migration and provenance gates.
+description: Mandatory stack-agnostic delivery workflow for software changes. Use the smallest invalidated hosted gate, reuse machine-checkable verification evidence that remains valid on the candidate lineage, then build once, deploy and release the same accepted artifact. Use full verification only as the conservative fallback for incomplete, untrusted, unknown, or cross-cutting evidence while preserving required security, signing, migration and provenance gates.
 ---
 
 # Efficient Continuous Delivery
@@ -9,7 +9,7 @@ Treat this workflow as binding for nontrivial software work unless the user or a
 
 Follow this sequence in every repository, for every language, framework and model:
 
-`inspect/edit -> cheap local sanitation -> smallest invalidated hosted gate -> failure-localized rerun -> finalize version -> freeze exact SHA -> one full hosted verify -> one build -> deploy/promote same artifact -> one live acceptance -> release same accepted artifact`
+`inspect/edit -> cheap local sanitation -> smallest invalidated hosted gate -> failure-localized rerun -> finalize version -> freeze exact SHA -> complete reusable verification evidence -> one build -> deploy/promote same artifact -> one live acceptance -> release same accepted artifact`
 
 If a repository has a valid GitHub Actions path, every executable repository verification, build, packaging, and release operation runs there. Use the minimum sufficient evidence: every gate must prove a distinct necessary property at a distinct trust boundary; if an earlier result already proves the same property for the same exact source/artifact, reuse that evidence instead of rerunning or rechecking it. This rule is operation-class based and stack-agnostic: do not classify commands by language, framework, estimated duration, or "heavy" versus "light". Local/server work is limited to source editing, inspection/navigation, Git/source-state operations, and non-compiling sanitation. Source publication is an explicit model-controlled Git operation, independent of semantic Turn finalization. Target runtime activation is also distinct from repository delivery: exactly one canonical updater may consume an already-built artifact on the target, verify it at the consumption boundary, activate it, health-check it, and roll back if needed; it must never compile, test, build, or package repository source. Exceptions require that no valid hosted path exists or that the owner explicitly requests local execution.
 
@@ -17,7 +17,7 @@ If a repository has a valid GitHub Actions path, every executable repository ver
 
 Use Developer's repository tools for source and safe Git synchronization. Use the installed GitHub MCP for GitHub operations. Read the lease's GitHub capability card, then call `invoke` with `tool=discover_tools`, `provider=github` and a query for the specific operation. Use the matching tool for workflow discovery or dispatch, runs, jobs, logs, artifacts, branches, and release metadata. Keep credentials in Developer's vault and use its GitHub integration instead of shell, `gh`, manual REST, or a host-specific connector.
 
-Read the workflow inputs, push the intended ref, and verify the exact SHA. Run only invalidated hosted checks while iterating. Once source is frozen, run one full verification and one build for that SHA. Record successful jobs and the exact artifact ID and digest. The target updater downloads and deploys that artifact, promotes Runner and Worker/UI, and owns rollback. GitHub Actions does not SSH into production. After a timeout, inspect the run, artifact or target state before repeating any dispatch, deployment, promotion, rollback, or publication.
+Read the workflow inputs, push the intended ref, and verify the exact SHA. Run only invalidated hosted checks while iterating. Once source is frozen, assemble complete machine-checkable verification evidence for that candidate: reuse successful canonical receipts on the candidate or its ancestors only while their scopes remain uninvalidated, dispatch only missing scopes, and use one full verification only when completeness cannot be established safely or the change is unknown/cross-cutting. Record successful jobs and the exact artifact ID and digest. The target updater downloads and deploys that artifact, promotes Runner and Worker/UI, and owns rollback. GitHub Actions does not SSH into production. After a timeout, inspect the run, artifact or target state before repeating any dispatch, deployment, promotion, rollback, or publication.
 
 Before every hosted dispatch, record in the existing repository Handoff verification: the exact property/risk invalidated by the diff, the source area that invalidated it, the cheapest trusted hosted scope, and previously green gates that remain valid and will not be rerun. After the gate, record the accepted source SHA, scope, run ID and result there. A localized failure fix invalidates only its affected property and downstream evidence. Do not create a second gate ledger.
 
@@ -32,12 +32,12 @@ Before every hosted dispatch, record in the existing repository Handoff verifica
 7. Run only non-executable/local sanitation over changed scope: source/diff inspection, whitespace validation, generated-file text inspection, and repository-state checks that do not compile, test, typecheck, package, build, release, deploy, or execute project verification logic. Any executable correctness gate belongs in GitHub Actions.
 8. Prefer the repository-owned GitHub Actions orchestrator and pinned toolchain/environment. Do not manually reconstruct or run the verification/delivery pipeline on the local machine or server. A targeted rerun must use the same authoritative hosted environment.
 9. For multi-file, architectural, API, route, contract, schema, or lifecycle changes, run one post-edit structural diff-impact pass when available. Structural navigation/index tooling is not a substitute for hosted correctness verification.
-10. During iteration and failure repair, run only the smallest invalidated hosted gate. After the candidate stabilizes, finalize version/release metadata, publish and freeze the exact SHA, then run one full hosted verify for that SHA; only that full result may authorize build.
+10. During iteration and failure repair, run only the smallest invalidated hosted gate. After the candidate stabilizes, finalize version/release metadata, publish and freeze the exact SHA, then assemble a complete build-authorizing evidence set from reusable canonical receipts plus only the scopes invalidated since those receipts. Full hosted verification is the conservative fallback when the evidence verifier cannot prove complete trusted coverage or when the diff is unknown/cross-cutting.
 11. If a concrete check fails, capture the evidence, patch only the demonstrated cause, and rerun only the failed hosted scope or directly dependent evidence. When one Runner test failed and the code change is failure-localized, rerun that Runner scope with the narrowest unique test filter before any later full candidate verification. Do not restart already-valid gates.
-12. After exact-SHA verification is green, build the canonical artifact once per true build target. Build consumes the prior verification evidence; it does not rerun the verification suite. Reuse existing caches/intermediates and never clean speculatively.
+12. After machine-checked verification evidence is complete for the frozen candidate, build the canonical artifact once per true build target. Build consumes the accepted evidence set; it does not rerun the verification suite. Reuse existing caches/intermediates and never clean speculatively.
 13. Deploy/promote that same artifact through the single canonical target updater. It verifies bytes/provenance at consumption, activates, health-checks, and rolls back if needed. Do not add a parallel deployment path or rebuild on the target.
 14. Run one live acceptance pass on the deployed candidate, limited to behavior that static/hosted gates cannot prove. If only deployment/configuration changes, reuse the same artifact.
-15. Release the same accepted artifact using its artifact ID, digest and successful build run. Advance the release branch when safe; do not rebuild or reverify unchanged bytes. Record these identities and the full-verification/live-acceptance evidence.
+15. Release the same accepted artifact using its artifact ID, digest and successful build run. Advance the release branch when safe; do not rebuild or reverify unchanged bytes. Record these identities, the build-authorizing verification evidence set, and live-acceptance evidence.
 
 ## Structural preflight
 
@@ -52,7 +52,7 @@ Before every hosted dispatch, record in the existing repository Handoff verifica
 
 - Do not build after every file edit, task, or small sub-step.
 - Do not run the same broad suite after every fix, and do not rerun a green exact-SHA suite merely because the next lifecycle stage started.
-- A successful exact-SHA verification result is reusable evidence for build; a successful build artifact identity is reusable evidence for release.
+- A successful canonical verification receipt is reusable evidence for build when it is on the candidate lineage and no later source change invalidated the property it proved; a successful build artifact identity is reusable evidence for release.
 - Each check must have one distinct purpose. Remove checks whose only purpose is to reconfirm evidence already established at the same trust boundary.
 - Do not impose repository-defined runtime limits merely to control waiting. Duration is an observation signal, not a correctness gate.
 - If a hosted gate materially exceeds its normal or historically comparable duration, or remains on the same step across one meaningful observation with no evidence of progress, diagnose immediately: inspect the active step, available logs, process/fixture evidence, cache state, and the nearest successful comparable run. Do not poll the same unchanged status repeatedly. If evidence shows a stall/hang, stop the affected run when appropriate and fix the demonstrated cause; if evidence shows real progress, wait at a coarse interval appropriate to that evidence. Never add or raise an arbitrary timeout to mask unexplained slowness.
@@ -66,8 +66,11 @@ Before every hosted dispatch, record in the existing repository Handoff verifica
 - Do not attach executable verification/build/release work to routine development-branch source publication. Hosted execution starts only from the explicit repository-owned delivery dispatcher or another intentionally invoked hosted gate.
 - Use the narrowest hosted gate that can falsify the current hypothesis.
 - Permit an early targeted executable check only in GitHub Actions when later work would otherwise be unsafe, speculative, destructive, or blocked on a compiler/schema/protocol boundary.
-- When the repository exposes targeted verify scopes, prefer them for iteration: generated-source, packaging/updater, Runner, ingress/UI, or the smallest equivalent boundary. Do not use a full verify as a routine feedback loop.
-- A targeted verification result is development evidence only; it must never satisfy the build prerequisite. The final stable candidate requires one successful full exact-SHA verification.
+- When the repository exposes targeted verify scopes, prefer them for iteration and build evidence: generated-source, packaging/updater, immutable components, Runner, ingress/UI, delivery-policy, or the smallest equivalent boundary. Do not use a full verify as a routine feedback loop.
+- Build authorization must be machine-checkable. A receipt must come from a successful canonical hosted verification run, identify the property it proved, and be on the candidate lineage. Reuse it only if source changes since that receipt do not invalidate that property.
+- A successful full verification receipt covers all required verification properties at its source SHA and may be partially reused by descendants; rerun only properties invalidated by later changes.
+- A targeted receipt may satisfy its build prerequisite when the repository evidence verifier proves it remains valid and the combined receipt set covers every required property. A filtered/subtest Runner receipt is development evidence only and never represents the complete Runner property.
+- Unknown or cross-cutting changes invalidate the reusable evidence set conservatively. If the repository cannot prove complete trusted coverage, run one full verification as the safe fallback instead of guessing.
 - Treat compiler/build caches as acceleration, not correctness evidence. Prefer cache keys that survive version-only/source-only changes and restore the nearest prior compatible cache; let the build system's own fingerprints invalidate changed artifacts. Do not key incremental caches on release-version metadata when that metadata does not define binary compatibility.
 
 ## Planning discipline
@@ -108,7 +111,7 @@ Do not call work complete until the relevant evidence is true:
 - scoped implementation is complete;
 - cheap sanitation is green;
 - required structural impact evidence is current;
-- consolidated verification is green;
+- complete machine-checked build-authorizing verification evidence is green;
 - canonical artifact identity/provenance is known when applicable;
 - deployment/live acceptance is green when applicable;
 - final media/packages derive from the verified candidate or a justified target-specific build;

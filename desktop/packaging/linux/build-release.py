@@ -270,6 +270,14 @@ def main() -> None:
         "component_bundle": "components",
         "component_manifest": "components/linux-components.json",
         "native_verification_run_id": os.environ.get("DEVELOPER_NATIVE_RUN_ID"),
+        "verification_evidence_run_ids": [
+            value
+            for value in os.environ.get("DEVELOPER_VERIFICATION_EVIDENCE_RUN_IDS", "").split(",")
+            if value
+        ],
+        "verification_evidence": json.loads(
+            os.environ.get("DEVELOPER_VERIFICATION_EVIDENCE_JSON", "[]")
+        ),
         "component_preparation_run_id": os.environ.get("DEVELOPER_COMPONENT_RUN_ID"),
         "github_repository": os.environ.get("GITHUB_REPOSITORY"),
         "github_workflow_run_id": os.environ.get("GITHUB_RUN_ID"),

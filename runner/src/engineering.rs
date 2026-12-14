@@ -230,7 +230,7 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../skills/efficient-continuous-delivery/SKILL.md");
         let skill = std::fs::read_to_string(path).unwrap();
-        let sequence = "inspect/edit -> cheap local sanitation -> smallest invalidated hosted gate -> failure-localized rerun -> finalize version -> freeze exact SHA -> one full hosted verify -> one build -> deploy/promote same artifact -> one live acceptance -> release same accepted artifact";
+        let sequence = "inspect/edit -> cheap local sanitation -> smallest invalidated hosted gate -> failure-localized rerun -> finalize version -> freeze exact SHA -> complete reusable verification evidence -> one build -> deploy/promote same artifact -> one live acceptance -> release same accepted artifact";
         for project in ["Rust service", "Python application", "JavaScript UI", "Repository with no declared stack"] {
             let bootstrap = bootstrap_instructions(project, &skill);
             assert!(bootstrap.ends_with(project));
@@ -239,7 +239,18 @@ mod tests {
             assert!(bootstrap.contains("GitHub MCP"));
             assert!(bootstrap.contains("single canonical target updater"));
             assert!(bootstrap.contains("Shrimp"));
-            for evidence in ["Before every hosted dispatch", "source area", "previously green gates", "accepted source SHA", "run ID", "existing repository Handoff verification"] {
+            for evidence in [
+                "Before every hosted dispatch",
+                "source area",
+                "previously green gates",
+                "accepted source SHA",
+                "run ID",
+                "existing repository Handoff verification",
+                "machine-checkable",
+                "candidate lineage",
+                "filtered/subtest Runner receipt",
+                "Unknown or cross-cutting",
+            ] {
                 assert!(bootstrap.contains(evidence), "missing delivery evidence invariant: {evidence}");
             }
         }

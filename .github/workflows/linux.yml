@@ -16,7 +16,7 @@ on:
         required: true
         type: string
       verify_scope:
-        description: Verification scope; full is mandatory before build
+        description: Verification scope; use the smallest invalidated property, with full as the conservative fallback
         required: true
         type: choice
         default: full
@@ -24,15 +24,22 @@ on:
           - full
           - generated
           - linux-updater
+          - linux-components
           - runner
           - ingress-ui
+          - delivery
       runner_test_filter:
         description: Optional cargo test name/substring; valid only with verify_scope=runner
         required: false
         type: string
         default: ""
       verified_run_id:
-        description: Exact successful verify-full workflow run required by build mode
+        description: Legacy successful verify-full receipt; optional when verification_evidence_run_ids provides complete coverage
+        required: false
+        type: string
+        default: ""
+      verification_evidence_run_ids:
+        description: Comma/space-separated successful canonical verify runs whose reusable evidence collectively authorizes build
         required: false
         type: string
         default: ""
@@ -53,4 +60,5 @@ jobs:
       verify_scope: ${{ inputs.verify_scope }}
       runner_test_filter: ${{ inputs.runner_test_filter }}
       verified_run_id: ${{ inputs.verified_run_id }}
+      verification_evidence_run_ids: ${{ inputs.verification_evidence_run_ids }}
     secrets: inherit
