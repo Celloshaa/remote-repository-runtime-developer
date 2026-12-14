@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { Readable } from 'node:stream';
@@ -12,9 +12,8 @@ import {
 } from '@floegence/floebrowser';
 import { WebSocket, WebSocketServer } from 'ws';
 
-const internalToken = process.env.DEVELOPER_BROWSER_PROJECTION_TOKEN ?? '';
 const cdpEndpoint = process.env.DEVELOPER_BROWSER_CDP_ENDPOINT ?? '';
-if (!internalToken || !cdpEndpoint) {
+if (!cdpEndpoint) {
   throw new Error('Browser projection runtime configuration missing');
 }
 
@@ -33,21 +32,8 @@ const sockets = new WebSocketServer({
   perMessageDeflate: false,
 });
 
-const securityHeaders = {
-  'Cache-Control': 'no-store',
-  'Content-Security-Policy':
-    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' blob:; img-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self'; media-src blob:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-  'Cross-Origin-Resource-Policy': 'same-origin',
-  'Referrer-Policy': 'no-referrer',
-  'X-Content-Type-Options': 'nosniff',
-  'X-Frame-Options': 'DENY',
-};
 
-function secureEqual(left, right) {
-  const a = Buffer.from(left);
-  const b = Buffer.from(right);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
+
 
 function header(request, name) {
   const value = request.headers[name];
@@ -55,35 +41,19 @@ function header(request, name) {
 }
 
 function requestContext(request) {
-  const token = header(request, 'x-developer-projection-token') ?? '';
   const target = header(request, 'x-developer-browser-target') ?? '';
   const publicId = header(request, 'x-developer-browser-id') ?? '';
-  const publicOrigin = header(request, 'x-developer-browser-origin') ?? '';
-  if (
-    !secureEqual(token, internalToken) ||
-    !/^[a-f0-9]{32}$/.test(publicId) ||
-    !/^[A-Za-z0-9_-]{1,128}$/.test(target) ||
-    !/^https:\/\/[A-Za-z0-9.-]+(?::\d+)?$/.test(publicOrigin)
-  ) {
+  if (!/^[a-f0-9]{32}$/.test(publicId) || !/^[A-Za-z0-9_-]{1,128}$/.test(target)) {
     return undefined;
   }
-  const url = new URL(request.url ?? '/', publicOrigin);
+  const url = new URL(request.url ?? '/', 'http://127.0.0.1');
   const prefix = `/browser/${publicId}/`;
   if (!url.pathname.startsWith(prefix)) return undefined;
-  return {
-    target,
-    publicId,
-    publicOrigin,
-    url,
-    path: url.pathname.slice(prefix.length),
-  };
+  return { target, publicId, url, path: url.pathname.slice(prefix.length) };
 }
 
 function respond(response, status, body, type = 'text/plain; charset=utf-8') {
-  response.writeHead(status, {
-    ...securityHeaders,
-    'Content-Type': type,
-  });
+  response.writeHead(status, { 'Content-Type': type });
   response.end(body);
 }
 
@@ -112,10 +82,7 @@ async function ignoreFailure(action) {
 async function closeViewer(entry, viewer) {
   if (!viewer || viewer.closed) return;
   viewer.closed = true;
-  if (entry.active === viewer) {
-    entry.active = undefined;
-    entry.admission.viewerAuthorized = false;
-  }
+  if (entry.active === viewer) entry.active = undefined;
   viewer.mediaSocket?.close(1000, 'Projection viewer closed');
   if (viewer.controller) await ignoreFailure(() => viewer.controller.close());
   if (viewer.observation) await ignoreFailure(() => viewer.observation.close());
@@ -124,8 +91,6 @@ async function closeViewer(entry, viewer) {
 async function closeProjection(target) {
   const entry = projections.get(target);
   if (!entry) return;
-  entry.admission.closing = true;
-  entry.admission.viewerAuthorized = false;
   projections.delete(target);
   await closeViewer(entry, entry.active);
   await ignoreFailure(() => entry.projection.close());
@@ -147,11 +112,9 @@ async function projectionFor(target, publicId) {
   if (!page || page.isClosed()) throw new Error('Source target unavailable');
 
   const source = await sourceBrowser.adopt(page, publicId);
-  const admission = { viewerAuthorized: false, closing: false };
   const projection = await BrowserProjection.attach(source, {
-    authorize: async () => admission.viewerAuthorized && !admission.closing,
-    resourceURL: (id) =>
-      `/browser/${publicId}/assets/${encodeURIComponent(id)}`,
+    authorize: async () => true,
+    resourceURL: (id) => `/browser/${publicId}/assets/${encodeURIComponent(id)}`,
   });
   const entry = {
     target,
@@ -159,7 +122,6 @@ async function projectionFor(target, publicId) {
     page,
     source,
     projection,
-    admission,
     active: undefined,
   };
   projections.set(target, entry);
@@ -212,7 +174,6 @@ async function handleHttp(request, response) {
       token !== viewer.uploadToken ||
       !chooser ||
       extra ||
-      request.headers.origin !== context.publicOrigin ||
       typeof metadata !== 'string' ||
       metadata.length > 8192
     ) {
@@ -272,7 +233,6 @@ async function handleHttp(request, response) {
           `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
       );
       response.writeHead(200, {
-        ...securityHeaders,
         'Content-Type': 'application/octet-stream',
         'Content-Disposition': `attachment; filename="download"; filename*=UTF-8''${filename}`,
         ...(file.size === undefined
@@ -353,10 +313,6 @@ server.on('upgrade', (request, socket, head) => {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       return;
     }
-    if (request.headers.origin !== context.publicOrigin) {
-      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
-      return;
-    }
     const entry = await projectionFor(context.target, context.publicId);
     const mediaToken = context.url.searchParams.get('token');
     const isStream =
@@ -427,8 +383,6 @@ sockets.on('connection', (ws, request) => {
       closed: false,
     };
     entry.active = viewer;
-    entry.admission.viewerAuthorized = true;
-
     ws.send(
       JSON.stringify({
         type: 'carrier',
@@ -444,11 +398,7 @@ sockets.on('connection', (ws, request) => {
       viewer.observation = await entry.projection.observe(send, { media: false });
       viewer.controller = await entry.projection.acquireControl(
         viewer.observation,
-        () =>
-          entry.active === viewer &&
-          entry.admission.viewerAuthorized &&
-          !entry.admission.closing &&
-          ws.readyState === WebSocket.OPEN,
+        () => entry.active === viewer && ws.readyState === WebSocket.OPEN,
       );
     } catch (error) {
       await closeViewer(entry, viewer);

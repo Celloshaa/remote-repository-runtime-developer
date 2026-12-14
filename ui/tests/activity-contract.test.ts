@@ -144,7 +144,9 @@ test('Browser preview stays a fixed-origin natural FloeBrowser projection with e
   assert.doesNotMatch(runnerPreview, /Page\.startScreencast|Page\.screencastFrame|Input\.insertText|Input\.dispatchKeyEvent|\/interaction|BrowserTarget|browser_proxy/);
   assert.match(projection, /format!\("\{public_origin\}\/browser\/\{id\}\/"\)/);
   assert.match(host, /BrowserProjection\.attach/);
-  assert.match(host, /authorize:\s*async \(\) => admission\.viewerAuthorized && !admission\.closing/);
+  assert.match(host, /authorize:\s*async \(\) => true/);
+  assert.doesNotMatch(host, /DEVELOPER_BROWSER_PROJECTION_TOKEN|x-developer-projection-token|x-developer-browser-origin|securityHeaders|viewerAuthorized|timingSafeEqual/);
+  assert.doesNotMatch(runner, /DEVELOPER_BROWSER_PROJECTION_TOKEN|x-developer-projection-token|x-developer-browser-origin|Origin mismatch|Origin is required/);
   assert.doesNotMatch(host, /Page\.startScreencast|Emulation\.setDeviceMetricsOverride|Input\./);
   assert.match(viewer, /DOMBrowserView/);
   assert.match(viewer, /webSocketConnection/);

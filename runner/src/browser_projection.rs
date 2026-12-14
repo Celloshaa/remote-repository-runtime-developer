@@ -17,7 +17,7 @@ use http_body_util::{BodyExt as _, StreamBody};
 use hyper::{
     body::Incoming,
     client::conn::http1,
-    header::{HeaderName, HeaderValue, CONNECTION, HOST as HOST_HEADER, ORIGIN, UPGRADE},
+    header::{HeaderName, HeaderValue, CONNECTION, HOST as HOST_HEADER, UPGRADE},
     Request, Response, StatusCode,
 };
 use hyper_util::rt::TokioIo;
@@ -38,22 +38,18 @@ use crate::{
 const RUNTIME_COMPONENT: &str = "linux-runtime";
 const NODE_RESOURCE: &str = "node";
 const HOST_RESOURCE: &str = "browser_projection_host";
-const TOKEN_HEADER: &str = "x-developer-projection-token";
 const TARGET_HEADER: &str = "x-developer-browser-target";
 const ID_HEADER: &str = "x-developer-browser-id";
-const ORIGIN_HEADER: &str = "x-developer-browser-origin";
 
 struct ProjectionHost {
     child: ShellChild,
     chrome_endpoint: String,
     port: u16,
-    token: String,
 }
 
 #[derive(Clone)]
 struct ProjectionHostHandle {
     port: u16,
-    token: String,
 }
 
 static HOST: OnceLock<Mutex<Option<ProjectionHost>>> = OnceLock::new();
@@ -136,21 +132,10 @@ async fn start_host(config: &Path, chrome_endpoint: &str) -> Result<ProjectionHo
     let directory = host
         .parent()
         .context("Browser projection host resource has no parent")?;
-    let token = format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    );
-    let environment = BTreeMap::from([
-        (
-            "DEVELOPER_BROWSER_PROJECTION_TOKEN".to_owned(),
-            token.clone(),
-        ),
-        (
-            "DEVELOPER_BROWSER_CDP_ENDPOINT".to_owned(),
-            chrome_endpoint.to_owned(),
-        ),
-    ]);
+    let environment = BTreeMap::from([(
+        "DEVELOPER_BROWSER_CDP_ENDPOINT".to_owned(),
+        chrome_endpoint.to_owned(),
+    )]);
     let arguments = vec![OsString::from(host.as_os_str())];
     let mut child =
         platform::spawn_captured_program_with_environment(&node, &arguments, directory, &environment)
@@ -182,7 +167,6 @@ async fn start_host(config: &Path, chrome_endpoint: &str) -> Result<ProjectionHo
         child,
         chrome_endpoint: chrome_endpoint.to_owned(),
         port,
-        token,
     })
 }
 
@@ -204,7 +188,6 @@ async fn projection_host(config: &Path) -> Result<ProjectionHostHandle> {
         .context("Browser projection host is unavailable")?;
     Ok(ProjectionHostHandle {
         port: host.port,
-        token: host.token.clone(),
     })
 }
 
@@ -266,33 +249,7 @@ pub(crate) async fn proxy(
         .await?
         .context("Browser tab expired, unavailable, or not Developer-owned")?;
     let host = projection_host(config).await?;
-    let public_origin = crate::observability::install(config)?
-        .public_origin
-        .context("Public Developer origin is not configured")?;
-    let public_origin = public_origin.trim_end_matches('/');
-
     let upgrade = websocket_upgrade(&request);
-    if upgrade {
-        let origin = request
-            .headers()
-            .get(ORIGIN)
-            .and_then(|value| value.to_str().ok())
-            .context("Browser projection WebSocket Origin is required")?;
-        if origin != public_origin {
-            bail!("Browser projection WebSocket Origin mismatch");
-        }
-    }
-    if request.method() == hyper::Method::POST {
-        let origin = request
-            .headers()
-            .get(ORIGIN)
-            .and_then(|value| value.to_str().ok())
-            .context("Browser projection POST Origin is required")?;
-        if origin != public_origin {
-            bail!("Browser projection POST Origin mismatch");
-        }
-    }
-
     let incoming_upgrade = upgrade.then(|| hyper::upgrade::on(&mut request));
     *request.uri_mut() = public_path.parse()?;
     strip_owner_headers(request.headers_mut());
@@ -300,20 +257,12 @@ pub(crate) async fn proxy(
         .headers_mut()
         .insert(HOST_HEADER, format!("127.0.0.1:{}", host.port).parse()?);
     request.headers_mut().insert(
-        HeaderName::from_static(TOKEN_HEADER),
-        HeaderValue::from_str(&host.token)?,
-    );
-    request.headers_mut().insert(
         HeaderName::from_static(TARGET_HEADER),
         HeaderValue::from_str(&page.target)?,
     );
     request.headers_mut().insert(
         HeaderName::from_static(ID_HEADER),
         HeaderValue::from_str(id)?,
-    );
-    request.headers_mut().insert(
-        HeaderName::from_static(ORIGIN_HEADER),
-        HeaderValue::from_str(public_origin)?,
     );
 
     let socket = TcpStream::connect(("127.0.0.1", host.port))
