@@ -146,7 +146,7 @@ test('Browser preview stays a fixed-origin natural FloeBrowser projection with e
   assert.match(host, /BrowserProjection\.attach/);
   assert.match(host, /authorize:\s*async \(\) => true/);
   assert.doesNotMatch(host, /DEVELOPER_BROWSER_PROJECTION_TOKEN|x-developer-projection-token|x-developer-browser-origin|securityHeaders|viewerAuthorized|timingSafeEqual/);
-  assert.doesNotMatch(runner, /DEVELOPER_BROWSER_PROJECTION_TOKEN|x-developer-projection-token|x-developer-browser-origin|Origin mismatch|Origin is required/);
+  assert.doesNotMatch(projection, /DEVELOPER_BROWSER_PROJECTION_TOKEN|x-developer-projection-token|x-developer-browser-origin|Origin mismatch|Origin is required/);
   assert.doesNotMatch(host, /Page\.startScreencast|Emulation\.setDeviceMetricsOverride|Input\./);
   assert.match(viewer, /DOMBrowserView/);
   assert.match(viewer, /webSocketConnection/);
@@ -248,7 +248,7 @@ test('Owner open and restored Console links only navigate and inspect the existi
   const reads: string[] = [];
   const navigate = storeFunction('navigate', '  function restoreNavigation(', {
     state, location, history:{pushState:()=>{}}, restoredUrl:'',
-    workspaceProject:()=>state.projects[0], setState:(patch: object)=>Object.assign(state,patch),
+    workspaceProject:()=>state.projects[0], activeWorkspace:()=>undefined, setState:(patch: object)=>Object.assign(state,patch),
     refreshRepositoryHistory:(path:string)=>reads.push(path),
     desktopAvailable:()=>true,
   });
