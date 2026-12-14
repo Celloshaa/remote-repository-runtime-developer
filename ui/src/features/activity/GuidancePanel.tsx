@@ -1,5 +1,5 @@
 import {createEffect, createMemo, createSignal, For, onCleanup, Show, untrack} from 'solid-js';
-import {repositoryGuidance, type GuidanceMessage, type GuidanceThread} from '../../api/history';
+import {repositoryGuidance, type GuidanceMessage, type GuidanceThread, type RepositoryHistorySelector} from '../../api/history';
 import type {AppStore} from '../../app/store';
 import type {OpenRepositoryOutputHistoryTurnsItem} from '../../types/contract';
 import './guidance-preview.css';
@@ -24,12 +24,12 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
   let pendingMessage: {text:string; close:boolean; id:string} | undefined;
   const identity = createMemo(() => {
     const runner = props.store.state.selectedRunner;
-    const project = props.store.state.historyRepository?.project;
-    return runner && project ? JSON.stringify([runner, project, props.turn.conversation_id, props.turn.turn_id]) : null;
+    const selector = props.store.currentRepositoryHistorySelector();
+    return runner && selector ? JSON.stringify([runner, selector, props.turn.conversation_id, props.turn.turn_id]) : null;
   });
   const requestIdentity = () => {
     const key = identity();
-    return key ? JSON.parse(key) as [string, string, string, string] : null;
+    return key ? JSON.parse(key) as [string, RepositoryHistorySelector, string, string] : null;
   };
   const lastOwnerOrdinal = createMemo(() => Math.max(-1, ...thread().filter(message => message.direction === 'owner_to_model').map(message => message.ordinal)));
   const needsOwnerInput = createMemo(() => props.active ? thread().filter(message => message.direction === 'model_to_owner' && message.answer_text === null && message.ordinal > lastOwnerOrdinal()).length : 0);

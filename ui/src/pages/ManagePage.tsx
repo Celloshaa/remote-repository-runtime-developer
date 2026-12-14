@@ -67,6 +67,7 @@ function RepositoriesView(props: { store: AppStore }): JSX.Element {
   const state = props.store.state;
   let workspaceSection: HTMLDivElement | undefined;
   const [adding, setAdding] = createSignal(false);
+  const [closingTurn, setClosingTurn] = createSignal<string | null>(null);
   const paths = createMemo(() => (state.projects ?? []).flatMap(project => project.working_dirs.map(path => ({ project, path }))));
 
   return (
@@ -89,13 +90,19 @@ function RepositoriesView(props: { store: AppStore }): JSX.Element {
             <p>Live Turns grouped by repository. Open a Turn to follow its conversation, evidence and logs.</p>
           </div>
           <For each={state.activeSessions}>{session => {
-            const path = () => state.projects?.find(project => project.name === session.project)?.working_dirs[0];
+            const path = () => state.projects?.find(project => project.name === session.project)?.working_dirs[0] ?? session.workspace_root;
+            const firstTurn = () => session.active_turns?.[0];
             return <article class="rr-active-project">
               <header class="rr-active-project__header">
                 <Icon name="repositories" />
                 <div><strong>{session.project}</strong><p>{session.execution_label}</p></div>
                 <Badge>{session.active_turns?.length ?? 0} open Turns</Badge>
-                <Button disabled={!path()} onClick={() => props.store.navigate('console', path(), true, {turn: ''})}>Open console</Button>
+                <Button disabled={!path()} onClick={() => {
+                  const turn = firstTurn();
+                  props.store.navigate('console', path(), true, turn
+                    ? {session: turn.session_id, conversation: turn.session_id, turn: ''}
+                    : {turn: ''});
+                }}>Open console</Button>
               </header>
               <ul class="rr-active-turns" aria-label={`${session.project} active Turns`}>
                 <For each={session.active_turns}>{turn => <li class="rr-active-turn">
@@ -105,6 +112,16 @@ function RepositoriesView(props: { store: AppStore }): JSX.Element {
                   </div>
                   <Badge tone={turn.state === 'running' ? 'warn' : 'neutral'}>{turn.state === 'running' ? 'Working' : turn.state === 'deferred' ? 'Background job' : 'Idle · Turn open'}</Badge>
                   <Button disabled={!path() || !turn.turn_id} onClick={() => props.store.navigate('console', path(), true, {session: turn.session_id, conversation: turn.session_id, turn: turn.turn_id ?? ''})}>Open Turn</Button>
+                  <Show when={turn.state === 'ready' && path() && turn.turn_id}>
+                    <Button disabled={closingTurn() === turn.turn_id} onClick={() => {
+                      const repositoryPath = path();
+                      const turnId = turn.turn_id;
+                      if (!repositoryPath || !turnId || !window.confirm('Close this Turn? It will be finalized as interrupted and remain in history.')) return;
+                      setClosingTurn(turnId);
+                      void props.store.closeActiveWorkTurn(repositoryPath, turn.session_id, turnId)
+                        .finally(() => setClosingTurn(current => current === turnId ? null : current));
+                    }}>{closingTurn() === turn.turn_id ? 'Closing…' : 'Close Turn'}</Button>
+                  </Show>
                 </li>}</For>
               </ul>
             </article>;

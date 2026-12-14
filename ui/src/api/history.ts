@@ -21,6 +21,14 @@ export interface OwnerRepositoryHistorySnapshot {
   };
 }
 
+export type RepositoryHistorySelector = string | { repository: string };
+
+function historyParams(selector: RepositoryHistorySelector): URLSearchParams {
+  return typeof selector === 'string'
+    ? new URLSearchParams({ project: selector })
+    : new URLSearchParams({ repository: selector.repository });
+}
+
 export interface OwnerRepositoryHistoryOptions {
   branch?: string;
   view?: 'conversations' | 'details' | 'prompt' | 'logs' | 'artifacts' | 'final_state';
@@ -53,10 +61,10 @@ async function responseJson<T>(response: Response, fallback: string): Promise<T>
 
 export async function readRepositoryHistory(
   runner: string,
-  project: string,
+  selector: RepositoryHistorySelector,
   options: OwnerRepositoryHistoryOptions = {},
 ): Promise<OwnerRepositoryHistorySnapshot> {
-  const params = new URLSearchParams({ project });
+  const params = historyParams(selector);
   const values: Array<[string, string | number | undefined]> = [
     ['view', options.view],
     ['scope', options.scope],
@@ -96,10 +104,11 @@ export async function readRepositoryConversations(
 
 export async function readRepositoryLogItem(
   runner: string,
-  project: string,
+  selector: RepositoryHistorySelector,
   itemId: string,
 ): Promise<ReadLogItemOutput> {
-  const params = new URLSearchParams({ project, item_id: itemId });
+  const params = historyParams(selector);
+  params.set('item_id', itemId);
   const response = await fetch(`${managedPath(runner)}/history/log?${params}`, {
     credentials: 'same-origin',
     cache: 'no-store',
@@ -130,16 +139,14 @@ export interface RepositoryHistoryCloseTurnMutation {
 
 export async function closeRepositoryTurn(
   runner: string,
-  project: string,
+  selector: RepositoryHistorySelector,
   conversationId: string,
   turnId: string,
 ): Promise<RepositoryHistoryCloseTurnMutation> {
-  const params = new URLSearchParams({
-    project,
-    conversation_id: conversationId,
-    action: 'close_turn',
-    turn_id: turnId,
-  });
+  const params = historyParams(selector);
+  params.set('conversation_id', conversationId);
+  params.set('action', 'close_turn');
+  params.set('turn_id', turnId);
   const response = await fetch(`${managedPath(runner)}/history?${params}`, {
     method: 'PUT',
     credentials: 'same-origin',
@@ -217,15 +224,15 @@ export interface RepositoryTurnObserver {
 
 export function observeRepositoryTurn(
   runner: string,
-  project: string,
+  selector: RepositoryHistorySelector,
   conversationId: string,
   turnId: string,
   callbacks: RepositoryTurnObserverCallbacks,
 ): RepositoryTurnObserver {
-  if (desktopAvailable()) {
+  if (desktopAvailable() && typeof selector === 'string') {
     return observeDesktopActivity(
       runner,
-      project,
+      selector,
       conversationId,
       '0',
       {
@@ -238,11 +245,9 @@ export function observeRepositoryTurn(
     );
   }
 
-  const params = new URLSearchParams({
-    project,
-    conversation_id: conversationId,
-    turn_id: turnId,
-  });
+  const params = historyParams(selector);
+  params.set('conversation_id', conversationId);
+  params.set('turn_id', turnId);
   const source = new EventSource(`${managedPath(runner)}/history/observe?${params}`, {
     withCredentials: true,
   });
@@ -281,8 +286,11 @@ export interface GuidanceMessage {
 
 export interface GuidanceThread { thread: GuidanceMessage[]; active: boolean }
 
-export async function repositoryGuidance(runner: string, project: string, conversationId: string, turnId: string, operation: 'read' | 'send' | 'clear' = 'read', message?: {owner_text: string; close_after_response: boolean; message_id?: string}): Promise<GuidanceThread | {message: GuidanceMessage} | {deleted: number}> {
-  const params = new URLSearchParams({project, conversation_id: conversationId, turn_id: turnId, action: operation === 'clear' ? 'clear_guidance' : 'guidance'});
+export async function repositoryGuidance(runner: string, selector: RepositoryHistorySelector, conversationId: string, turnId: string, operation: 'read' | 'send' | 'clear' = 'read', message?: {owner_text: string; close_after_response: boolean; message_id?: string}): Promise<GuidanceThread | {message: GuidanceMessage} | {deleted: number}> {
+  const params = historyParams(selector);
+  params.set('conversation_id', conversationId);
+  params.set('turn_id', turnId);
+  params.set('action', operation === 'clear' ? 'clear_guidance' : 'guidance');
   const response = await fetch(`${managedPath(runner)}/history?${params}`, {
     method: operation === 'send' ? 'POST' : operation === 'clear' ? 'DELETE' : 'GET',
     credentials: 'same-origin', cache: 'no-store',

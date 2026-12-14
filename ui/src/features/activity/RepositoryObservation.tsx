@@ -1,5 +1,5 @@
 import {createEffect, createMemo, onCleanup, untrack} from 'solid-js';
-import {observeRepositoryTurn} from '../../api/history';
+import {observeRepositoryTurn, type RepositoryHistorySelector} from '../../api/history';
 import type {AppStore} from '../../app/store';
 
 /** Console, Guidance and Preview share the existing Turn observation transport. */
@@ -10,14 +10,15 @@ export function RepositoryObservation(props: {store: AppStore}) {
     const turns = history?.history.turns ?? [];
     const turn = turns.find(item => item.turn_id === state.historyTurn && item.status === 'active')
       ?? turns.find(item => item.status === 'active');
-    return state.selectedRunner && history && turn
-      ? JSON.stringify([state.selectedRunner, history.project, turn.conversation_id, turn.turn_id]) : '';
+    const selector = props.store.currentRepositoryHistorySelector();
+    return state.selectedRunner && selector && turn
+      ? JSON.stringify([state.selectedRunner, selector, turn.conversation_id, turn.turn_id]) : '';
   });
   createEffect(() => {
     const key = identity();
     props.store.setRepositoryLiveConnection('idle');
     if (!key) return;
-    const [runner, project, conversation, turn] = JSON.parse(key) as string[];
+    const [runner, selector, conversation, turn] = JSON.parse(key) as [string, RepositoryHistorySelector, string, string];
     let closed = false;
     let refreshing = false;
     let pending = false;
@@ -38,7 +39,7 @@ export function RepositoryObservation(props: {store: AppStore}) {
       } finally { refreshing = false; }
     };
     props.store.setRepositoryLiveConnection('connecting');
-    const observer = untrack(() => observeRepositoryTurn(runner, project, conversation, turn, {
+    const observer = untrack(() => observeRepositoryTurn(runner, selector, conversation, turn, {
       onOpen: () => { if (!closed) props.store.setRepositoryLiveConnection('live'); void refresh(); },
       onChanged: () => void refresh(),
       onClosed: () => { if (!closed) { props.store.setRepositoryLiveConnection('idle'); void refresh(); } },

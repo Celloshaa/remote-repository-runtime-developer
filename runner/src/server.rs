@@ -2310,6 +2310,127 @@ fn owner_history_i64(
         .transpose()
 }
 
+
+#[derive(Clone, Debug)]
+struct OwnerHistoryTarget {
+    project: String,
+    repository: Option<PathBuf>,
+}
+
+fn owner_history_target(
+    runner: &Runner,
+    values: &std::collections::BTreeMap<String, String>,
+) -> Result<OwnerHistoryTarget> {
+    let project = values.get("project").map(String::as_str).filter(|value| !value.trim().is_empty());
+    let repository = values.get("repository").map(String::as_str).filter(|value| !value.trim().is_empty());
+    match (project, repository) {
+        (Some(project), None) => Ok(OwnerHistoryTarget {
+            project: project.to_owned(),
+            repository: None,
+        }),
+        (None, Some(repository)) => {
+            let canonical = std::fs::canonicalize(repository)
+                .with_context(|| format!("owner history repository is unavailable: {repository}"))?;
+            let mut matching = runner
+                .leases
+                .live_leases()
+                .into_iter()
+                .filter(|lease| lease.canonical_repository == canonical);
+            let lease = matching
+                .next()
+                .context("owner history repository is not a live Developer workspace")?;
+            let project = lease.project_name.clone();
+            if matching.any(|candidate| candidate.project_name != project) {
+                anyhow::bail!("owner history repository is ambiguous");
+            }
+            Ok(OwnerHistoryTarget {
+                project,
+                repository: Some(canonical),
+            })
+        }
+        (Some(_), Some(_)) => anyhow::bail!("owner history accepts exactly one of project or repository"),
+        (None, None) => anyhow::bail!("owner history project or repository is required"),
+    }
+}
+
+impl OwnerHistoryTarget {
+    fn root(
+        &self,
+        runner: &Runner,
+        conversation_id: Option<&str>,
+        turn_id: Option<&str>,
+        item_id: Option<&str>,
+    ) -> Result<PathBuf> {
+        match &self.repository {
+            Some(repository) => Ok(repository.clone()),
+            None => crate::native::owner_history_repository(
+                runner,
+                &self.project,
+                conversation_id,
+                turn_id,
+                item_id,
+            ),
+        }
+    }
+
+    fn history(
+        &self,
+        runner: &Runner,
+        query: &crate::native::OwnerRepositoryHistoryQuery,
+    ) -> Result<Value> {
+        match &self.repository {
+            Some(repository) => crate::native::owner_repository_history_exact(
+                runner,
+                &self.project,
+                repository,
+                query,
+            ),
+            None => crate::native::owner_repository_history(runner, &self.project, query),
+        }
+    }
+
+    fn log_item(&self, runner: &Runner, item_id: &str) -> Result<Value> {
+        match &self.repository {
+            Some(repository) => crate::native::owner_repository_log_item_exact(
+                runner,
+                repository,
+                item_id,
+            ),
+            None => crate::native::owner_repository_log_item(runner, &self.project, item_id),
+        }
+    }
+
+    fn live_turn_state(
+        &self,
+        runner: &Runner,
+        conversation_id: &str,
+        turn_id: &str,
+    ) -> Result<(Option<(Arc<crate::lease::Lease>, Arc<crate::activity::Session>)>, bool)> {
+        match &self.repository {
+            Some(repository) => {
+                owner_live_turn_state_exact(runner, repository, conversation_id, turn_id)
+            }
+            None => owner_live_turn_state(runner, &self.project, conversation_id, turn_id),
+        }
+    }
+
+    fn resolve_live_turn(
+        &self,
+        runner: &Runner,
+        conversation_id: &str,
+        turn_id: &str,
+    ) -> Result<(Arc<crate::lease::Lease>, Arc<crate::activity::Session>)> {
+        let (matched, conversation_live) = self.live_turn_state(runner, conversation_id, turn_id)?;
+        if let Some(matched) = matched {
+            return Ok(matched);
+        }
+        if !conversation_live {
+            anyhow::bail!("owner history Conversation is not live");
+        }
+        anyhow::bail!("owner history Turn is not the current live Turn")
+    }
+}
+
 fn owner_history_route(
     runner: &Runner,
     request: &Request<Incoming>,
@@ -2317,14 +2438,11 @@ fn owner_history_route(
 ) -> Response<HttpBody> {
     let result = (|| -> Result<Value> {
         let values = owner_history_query(request)?;
-        let project = values
-            .get("project")
-            .filter(|value| !value.trim().is_empty())
-            .context("owner history project is required")?;
+        let target = owner_history_target(runner, &values)?;
         if values.get("action").map(String::as_str) == Some("guidance") {
             let conversation = values.get("conversation_id").context("Guidance requires conversation_id")?;
             let turn_id = values.get("turn_id").context("Guidance requires turn_id")?;
-            let root = crate::native::owner_history_repository(runner, project, Some(conversation), Some(turn_id), None)?;
+            let root = target.root(runner, Some(conversation), Some(turn_id), None)?;
             let history = crate::repository_history::RepositoryHistory::open(&runner.config_dir, &root)?;
             let turn = history.turn(conversation, turn_id)?.context("Turn unavailable")?;
             if turn.status == "deleted" { anyhow::bail!("Source Turn deleted"); }
@@ -2335,7 +2453,7 @@ fn owner_history_route(
                 .get("item_id")
                 .filter(|value| !value.trim().is_empty())
                 .context("owner history item_id is required")?;
-            return crate::native::owner_repository_log_item(runner, project, item_id);
+            return target.log_item(runner, item_id);
         }
         let query = crate::native::OwnerRepositoryHistoryQuery {
             branch: values.get("branch").cloned(),
@@ -2353,7 +2471,7 @@ fn owner_history_route(
             status: values.get("status").cloned(),
             limit: owner_history_i64(&values, "limit")?,
         };
-        crate::native::owner_repository_history(runner, project, &query)
+        target.history(runner, &query)
     })();
     let mut response = match result {
         Ok(value) => json_response(StatusCode::OK, &value),
@@ -2381,13 +2499,13 @@ async fn owner_guidance_send_route(runner: &Runner, request: Request<Incoming>) 
     let result = async {
         let values = owner_history_query(&request)?;
         if values.get("action").map(String::as_str) != Some("guidance") { anyhow::bail!("Unsupported history action"); }
-        let project = values.get("project").context("Guidance requires project")?;
+        let target = owner_history_target(runner, &values)?;
         let conversation = values.get("conversation_id").context("Guidance requires conversation_id")?;
         let turn = values.get("turn_id").context("Guidance requires turn_id")?;
         // The durable active Turn owns the request, even if its model/Runner
         // connection has stopped. A live lease is only needed to wake observers.
-        let root = crate::native::owner_history_repository(runner, project, Some(conversation), Some(turn), None)?;
-        let (live, _) = owner_live_turn_state(runner, project, conversation, turn)?;
+        let root = target.root(runner, Some(conversation), Some(turn), None)?;
+        let (live, _) = target.live_turn_state(runner, conversation, turn)?;
         let bytes = Limited::new(request.into_body(), OWNER_CAPABILITY_BODY_LIMIT).collect().await
             .map_err(|error| anyhow::anyhow!("Guidance request body could not be read: {error}"))?.to_bytes();
         let input: OwnerGuidanceInput = serde_json::from_slice(&bytes)?;
@@ -2556,10 +2674,7 @@ async fn owner_history_close_turn_route(
         if action != "close_turn" {
             anyhow::bail!("owner history PUT action is unsupported");
         }
-        let project = values
-            .get("project")
-            .filter(|value| !value.trim().is_empty())
-            .context("owner history project is required")?;
+        let target = owner_history_target(runner, &values)?;
         let conversation_id = values
             .get("conversation_id")
             .filter(|value| !value.trim().is_empty())
@@ -2569,8 +2684,12 @@ async fn owner_history_close_turn_route(
             .filter(|value| !value.trim().is_empty())
             .context("owner history turn_id is required")?;
 
-        let root = crate::native::owner_history_repository(runner, project,
-            values.get("conversation_id").map(String::as_str), values.get("turn_id").map(String::as_str), None)?;
+        let root = target.root(
+            runner,
+            values.get("conversation_id").map(String::as_str),
+            values.get("turn_id").map(String::as_str),
+            None,
+        )?;
         let history = crate::repository_history::RepositoryHistory::open(&runner.config_dir, &root)?;
         let turn = history
             .turn(conversation_id, turn_id)?
@@ -2579,7 +2698,7 @@ async fn owner_history_close_turn_route(
             return Ok(json!({
                 "kind":"repository_history_mutation",
                 "action":"close_turn",
-                "project":project,
+                "project":target.project.as_str(),
                 "conversation_id":conversation_id,
                 "turn_id":turn_id,
                 "status":turn.status,
@@ -2593,7 +2712,7 @@ async fn owner_history_close_turn_route(
             "summary":"Closed manually by repository owner",
             "reason":"owner_close_turn"
         });
-        let (live, _) = owner_live_turn_state(runner, project, conversation_id, turn_id)?;
+        let (live, _) = target.live_turn_state(runner, conversation_id, turn_id)?;
         if let Some((lease, session)) = live {
             let transition = lease
                 .execution
@@ -2635,7 +2754,7 @@ async fn owner_history_close_turn_route(
         Ok(json!({
             "kind":"repository_history_mutation",
             "action":"close_turn",
-            "project":project,
+            "project":target.project.as_str(),
             "conversation_id":conversation_id,
             "turn_id":turn_id,
             "status":"interrupted",
@@ -3735,6 +3854,39 @@ fn history_change_sse(project: &str, conversation_id: &str, turn_id: &str) -> By
     ))
 }
 
+fn owner_live_turn_state_exact(
+    runner: &Runner,
+    repository: &Path,
+    conversation_id: &str,
+    turn_id: &str,
+) -> Result<(Option<(Arc<crate::lease::Lease>, Arc<crate::activity::Session>)>, bool)> {
+    let mut conversation_live = false;
+    let mut matched = None;
+    for lease in runner
+        .leases
+        .live_leases()
+        .into_iter()
+        .filter(|lease| lease.canonical_repository == repository)
+    {
+        let session = lease
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(conversation_id)
+            .cloned();
+        if let Some(session) = session {
+            conversation_live = true;
+            if session.current_turn_id().as_deref() == Some(turn_id) {
+                if matched.is_some() {
+                    anyhow::bail!("owner history live Turn is ambiguous");
+                }
+                matched = Some((lease, session));
+            }
+        }
+    }
+    Ok((matched, conversation_live))
+}
+
 fn owner_live_turn_state(
     runner: &Runner,
     project: &str,
@@ -3793,11 +3945,7 @@ fn owner_history_stream_route(
 ) -> Response<HttpBody> {
     let resolved = (|| -> Result<(Arc<crate::activity::Session>, String, String, String)> {
         let values = owner_history_query(request)?;
-        let project = values
-            .get("project")
-            .filter(|value| !value.trim().is_empty())
-            .cloned()
-            .context("owner history project is required")?;
+        let target = owner_history_target(&runner, &values)?;
         let conversation_id = values
             .get("conversation_id")
             .filter(|value| !value.trim().is_empty())
@@ -3808,8 +3956,8 @@ fn owner_history_stream_route(
             .filter(|value| !value.trim().is_empty())
             .cloned()
             .context("owner history turn_id is required")?;
-        let (_, session) = resolve_owner_live_turn(&runner, &project, &conversation_id, &turn_id)?;
-        Ok((session, project, conversation_id, turn_id))
+        let (_, session) = target.resolve_live_turn(&runner, &conversation_id, &turn_id)?;
+        Ok((session, target.project, conversation_id, turn_id))
     })();
 
     let (session, project, conversation_id, turn_id) = match resolved {

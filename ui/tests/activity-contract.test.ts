@@ -162,6 +162,21 @@ test('hosted verify is branch-scoped while canonical build and release stay main
   assert.match(workflow, /git merge-base --is-ancestor refs\/remotes\/origin\/main "\$DEVELOPER_SOURCE_SHA"/);
 });
 
+test('native Active Work opens exact workspace history and can close an idle Turn', () => {
+  const manage = readFileSync('ui/src/pages/ManagePage.tsx', 'utf8');
+  const store = readFileSync('ui/src/app/store.ts', 'utf8');
+  const historyApi = readFileSync('ui/src/api/history.ts', 'utf8');
+  const server = readFileSync('runner/src/server.rs', 'utf8');
+  assert.match(manage, /\?\? session\.workspace_root/);
+  assert.match(manage, /turn\.state === 'ready'/);
+  assert.match(manage, /closeActiveWorkTurn/);
+  assert.match(store, /return \{ repository: repositoryPath \}/);
+  assert.match(store, /typeof selector === 'string'/);
+  assert.match(historyApi, /RepositoryHistorySelector = string \| \{ repository: string \}/);
+  assert.match(server, /owner history accepts exactly one of project or repository/);
+  assert.match(server, /owner history repository is not a live Developer workspace/);
+});
+
 test('owner UI repository history is read-only and does not use model Conversation MCP history calls', () => {
   const store = readFileSync('ui/src/app/store.ts', 'utf8');
   const historyApi = readFileSync('ui/src/api/history.ts', 'utf8');

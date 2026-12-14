@@ -1670,6 +1670,137 @@ pub(crate) fn owner_repository_history(
     }))
 }
 
+pub(crate) fn owner_repository_history_exact(
+    runner: &Runner,
+    project: &str,
+    repository: &Path,
+    query: &OwnerRepositoryHistoryQuery,
+) -> Result<Value> {
+    if query.scope.as_deref().unwrap_or("conversation") != "conversation" {
+        anyhow::bail!("exact repository history supports conversation scope only");
+    }
+    if query.view.as_deref() == Some("conversations") {
+        anyhow::bail!("exact repository history requires a selected Conversation");
+    }
+    let history = repository_history_for_repository(runner, repository)?;
+    let selected = match query.conversation_id.as_deref() {
+        Some(conversation_id) => history.conversation(conversation_id)?,
+        None => history.latest_conversation()?,
+    };
+    let handoff = history.handoff()?;
+    let Some(selected) = selected else {
+        if query.conversation_id.is_some() {
+            anyhow::bail!("Selected repository Conversation is unavailable");
+        }
+        return Ok(json!({
+            "kind": "repository_history",
+            "project": project,
+            "repository": repository.to_string_lossy(),
+            "conversation": Value::Null,
+            "turn_id": Value::Null,
+            "handoff": handoff,
+            "history": {"turns": [], "has_more": false}
+        }));
+    };
+    let conversation_id = selected.conversation_id.clone();
+    let current_turn_id = selected.current_turn_id.clone();
+    let conversation = conversation_value(&history, &conversation_id)?;
+
+    let mut history_value = if let Some(turn_id) = query.turn_id.as_deref() {
+        if query.cursor.is_some() {
+            anyhow::bail!("owner repository history cursor cannot be combined with turn_id");
+        }
+        let log_limit = owner_history_limit(query.log_limit, 20, 20, "owner history log_limit")?;
+        let artifact_limit =
+            owner_history_limit(query.artifact_limit, 20, 20, "owner history artifact_limit")?;
+        let turn = if let Some(view) = query.view.as_deref() {
+            history
+                .evidence_turn_page(Some(&conversation_id), Some(turn_id), Some(view), None, 1)?
+                .0
+                .into_iter()
+                .next()
+        } else {
+            history.turn(&conversation_id, turn_id)?
+        }
+        .context("owner repository history turn is unavailable in the selected Conversation")?;
+        let hydration = TurnHydrationQuery {
+            log_cursor: query.log_cursor.as_deref(),
+            log_limit,
+            artifact_cursor: query.artifact_cursor.as_deref(),
+            artifact_limit,
+            tool: query.tool.as_deref(),
+            kind: query.kind.as_deref(),
+            status: query.status.as_deref(),
+        };
+        let turn = match query.view.as_deref() {
+            Some(view) => selected_turn_value(&history, turn, view, hydration)?,
+            None => hydrated_turn_value(&history, turn, hydration)?,
+        };
+        json!({"turns":[turn],"has_more":false})
+    } else {
+        if query.view.is_some() {
+            anyhow::bail!("A Turn evidence view requires turn_id");
+        }
+        if query.log_cursor.is_some()
+            || query.log_limit.is_some()
+            || query.artifact_cursor.is_some()
+            || query.artifact_limit.is_some()
+            || query.tool.is_some()
+            || query.kind.is_some()
+            || query.status.is_some()
+        {
+            anyhow::bail!("owner repository history log/artifact filters require turn_id");
+        }
+        let limit = owner_history_limit(query.limit, 10, 10, "owner history limit")?;
+        turn_header_page_value(&history, &conversation_id, query.cursor.as_deref(), limit)?
+    };
+
+    let branch = runner
+        .leases
+        .live_leases()
+        .into_iter()
+        .find(|lease| lease.canonical_repository == repository)
+        .and_then(|lease| lease.workspace.branch.clone());
+    if let Some(turns) = history_value["turns"].as_array_mut() {
+        for turn in turns {
+            if turn["metadata"].is_null() {
+                turn["metadata"] = json!({});
+            }
+            turn["metadata"]["git_branch"] = json!(branch);
+        }
+    }
+    Ok(json!({
+        "kind": "repository_history",
+        "project": project,
+        "repository": repository.to_string_lossy(),
+        "conversation": conversation,
+        "turn_id": current_turn_id,
+        "handoff": handoff,
+        "history": history_value
+    }))
+}
+
+pub(crate) fn owner_repository_log_item_exact(
+    runner: &Runner,
+    repository: &Path,
+    item_id: &str,
+) -> Result<Value> {
+    let history = repository_history_for_repository(runner, repository)?;
+    let detail = history
+        .log_item_detail(item_id)?
+        .context("repository log item is unavailable")?;
+    Ok(json!({
+        "item_id": detail.item.item_id,
+        "turn_id": detail.item.turn_id,
+        "ordinal": detail.item.ordinal,
+        "occurred_at": detail.item.occurred_at,
+        "kind": detail.item.kind,
+        "summary": detail.item.summary,
+        "status": detail.item.status,
+        "detail": detail.detail,
+    }))
+}
+
 pub(crate) fn owner_repository_log_item(
     runner: &Runner,
     project: &str,

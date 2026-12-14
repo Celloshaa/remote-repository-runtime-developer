@@ -32,6 +32,7 @@ import {
   readRepositoryHistory,
   readRepositoryLogItem,
   type OwnerRepositoryHistorySnapshot,
+  type RepositoryHistorySelector,
 } from '../api/history';
 import { deleteRunnerMemory, readRunnerMemory, writeRunnerMemory } from '../api/memory';
 import {
@@ -226,6 +227,21 @@ export function createAppStore() {
   }
 
   const workspaceProject = () => state.projects?.find(project => project.working_dirs.includes(state.workspacePath ?? ''));
+  const activeWorkspace = (repositoryPath = state.workspacePath ?? '') =>
+    state.activeSessions.find(session => session.workspace_root === repositoryPath);
+  function repositoryHistorySelector(repositoryPath: string): RepositoryHistorySelector | null {
+    const project = state.projects?.find(candidate => candidate.working_dirs.includes(repositoryPath));
+    if (project) return project.name;
+    if (repositoryPath && activeWorkspace(repositoryPath)) return { repository: repositoryPath };
+    return null;
+  }
+  function repositoryHistorySelectorForSnapshot(
+    snapshot: OwnerRepositoryHistorySnapshot,
+    repositoryPath: string,
+  ): RepositoryHistorySelector {
+    const project = state.projects?.find(candidate => candidate.working_dirs.includes(repositoryPath));
+    return project?.name ?? { repository: snapshot.repository || repositoryPath };
+  }
   const workspaceLease = () => state.repository?.repository === state.workspacePath ? state.repository : null;
   const historyView = (view: string): boolean => ['overview', 'console', 'preview', 'handoff'].includes(view);
   let restoredUrl = '';
@@ -254,14 +270,15 @@ export function createAppStore() {
     }
     setState({ workspacePath: path, view, error: null, notice: null });
     if ((view !== previousView || path !== previousRepository) && typeof window !== 'undefined') window.scrollTo(0, 0);
-    if (scoped && !workspaceProject()) {
+    const nativeConsole = view === 'console' && Boolean(path && activeWorkspace(path));
+    if (scoped && !workspaceProject() && !nativeConsole) {
       setState({ error: 'This repository is not registered on the selected Runner.' });
       return;
     }
     if (historySurface) {
       const params = new URLSearchParams(location.hash.split('?')[1] ?? '');
       setState({ historyTurn: params.get('turn') });
-      if (path) void refreshRepositoryHistory(path);
+      if (path) void refreshRepositoryHistory(path, context.conversation || undefined);
     }
     if (view === 'plan') {
       const params = new URLSearchParams(location.hash.split('?')[1] ?? '');
@@ -850,6 +867,21 @@ export function createAppStore() {
     if (state.view === 'capabilities' || state.capabilities) await loadCapabilities();
   }
 
+  async function closeActiveWorkTurn(repositoryPath: string, conversationId: string, turnId: string): Promise<boolean> {
+    const runner = state.selectedRunner;
+    const selector = repositoryHistorySelector(repositoryPath);
+    if (!runner || !selector || !conversationId || !turnId) return false;
+    try {
+      await closeRepositoryTurn(runner, selector, conversationId, turnId);
+      await listProjects();
+      setState({ notice: 'Turn closed.' });
+      return true;
+    } catch (cause) {
+      setState({ error: cause instanceof Error ? cause.message : 'Turn could not be closed.' });
+      throw cause;
+    }
+  }
+
   async function closeActiveRepositoryTurn(turnId: string): Promise<boolean> {
     const snapshot = state.historyRepository;
     const runner = state.selectedRunner;
@@ -868,7 +900,12 @@ export function createAppStore() {
 
     setState({ historyLoading: true, historyError: null });
     try {
-      await closeRepositoryTurn(runner, snapshot.project, conversationId, turnId);
+      await closeRepositoryTurn(
+        runner,
+        repositoryHistorySelectorForSnapshot(snapshot, repositoryPath),
+        conversationId,
+        turnId,
+      );
       if (!historyIdentityCurrent(snapshot, runner, repositoryPath)) return false;
       await reloadRepositoryHistoryAfterMutation(snapshot, runner, repositoryPath);
       return true;
@@ -986,14 +1023,20 @@ export function createAppStore() {
 
   async function refreshRepositoryHistory(repositoryPath = state.workspacePath ?? '', conversationId?: string): Promise<void> {
     const runner = state.selectedRunner;
-    const project = state.projects?.find(candidate => candidate.working_dirs.includes(repositoryPath))?.name;
-    if (!runner || !repositoryPath || !project || state.historyLoading) return;
+    const selector = repositoryHistorySelector(repositoryPath);
+    if (!runner || !repositoryPath || !selector || state.historyLoading) return;
     setState({ historyLoading: true, historyError: null });
     try {
-      const repositoryScope = historyView(state.view);
-      const selectedConversation = repositoryScope ? undefined : conversationId ?? (state.historyRepository?.project === project
-        ? state.historyRepository.conversation?.conversation_id : undefined);
-      const page = await readRepositoryHistory(runner, project, {
+      const exactRepository = typeof selector !== 'string';
+      const repositoryScope = historyView(state.view) && !exactRepository;
+      const selectedConversation = exactRepository
+        ? conversationId
+          ?? activeWorkspace(repositoryPath)?.session_id
+          ?? state.historyRepository?.conversation?.conversation_id
+        : repositoryScope
+          ? undefined
+          : conversationId ?? state.historyRepository?.conversation?.conversation_id;
+      const page = await readRepositoryHistory(runner, selector, {
         limit: 10,
         scope: repositoryScope ? 'repository' : 'conversation',
         branch: repositoryScope ? state.historyBranch || undefined : undefined,
@@ -1051,8 +1094,9 @@ export function createAppStore() {
     if (!snapshot || !runner || !repositoryPath || !cursor || state.historyLoading) return;
     setState({ historyLoading: true, historyError: null });
     try {
-      const repositoryScope = historyView(state.view);
-      const page = await readRepositoryHistory(runner, snapshot.project, {
+      const selector = repositoryHistorySelectorForSnapshot(snapshot, repositoryPath);
+      const repositoryScope = historyView(state.view) && typeof selector === 'string';
+      const page = await readRepositoryHistory(runner, selector, {
         scope: repositoryScope ? 'repository' : 'conversation',
         branch: repositoryScope ? state.historyBranch || undefined : undefined,
         conversationId: repositoryScope ? undefined : snapshot.conversation?.conversation_id,
@@ -1089,7 +1133,7 @@ export function createAppStore() {
     setState('historyDetailLoading', values => [...values, itemId]);
     setState({ historyError: null });
     try {
-      const detail = await readRepositoryLogItem(runner, snapshot.project, itemId);
+      const detail = await readRepositoryLogItem(runner, repositoryHistorySelectorForSnapshot(snapshot, repositoryPath), itemId);
       if (historyIdentityCurrent(snapshot, runner, repositoryPath)
         && state.historyRepository?.history.turns.some(turn => turn.log_items?.some(item => item.item_id === itemId))) {
         setState('historyDetails', itemId, detail);
@@ -1140,7 +1184,7 @@ export function createAppStore() {
     }
     setState({ historyError: null });
     try {
-      const page = await readRepositoryHistory(runner, snapshot.project, {
+      const page = await readRepositoryHistory(runner, repositoryHistorySelectorForSnapshot(snapshot, repositoryPath), {
         conversationId,
         turnId,
         view: view ?? 'details',
@@ -1175,7 +1219,7 @@ export function createAppStore() {
     if (!snapshot || !runner || !repositoryPath) return;
     historyLink('console', turnId, conversationId);
     try {
-      const page = await readRepositoryHistory(runner, snapshot.project, {
+      const page = await readRepositoryHistory(runner, repositoryHistorySelectorForSnapshot(snapshot, repositoryPath), {
         conversationId, turnId, view: 'details', logLimit: 20, artifactLimit: 20,
       });
       if (!historyIdentityCurrent(snapshot, runner, repositoryPath)) return;
@@ -1210,7 +1254,7 @@ export function createAppStore() {
         logLimit: 20,
         artifactLimit: 20,
       };
-      const page = await readRepositoryHistory(runner, snapshot.project, options);
+      const page = await readRepositoryHistory(runner, repositoryHistorySelectorForSnapshot(snapshot, repositoryPath), options);
       if (!historyIdentityCurrent(snapshot, runner, repositoryPath)) return 0;
       const fresh = page.history.turns[0];
       if (!fresh || fresh.turn_id !== turnId || fresh.conversation_id !== existing.conversation_id) {
@@ -1221,7 +1265,7 @@ export function createAppStore() {
       let cursor = fresh.log_next_cursor;
       let reachedKnown = incoming.some(item => knownLogIds.has(item.item_id));
       while (direct && cursor && !reachedKnown) {
-        const older = await readRepositoryHistory(runner, snapshot.project, { ...options, logCursor: cursor });
+        const older = await readRepositoryHistory(runner, repositoryHistorySelectorForSnapshot(snapshot, repositoryPath), { ...options, logCursor: cursor });
         if (!historyIdentityCurrent(snapshot, runner, repositoryPath)) return 0;
         const olderTurn = older.history.turns[0];
         if (!olderTurn || olderTurn.turn_id !== turnId || olderTurn.conversation_id !== existing.conversation_id) {
@@ -1264,8 +1308,9 @@ export function createAppStore() {
     runner: string,
     repositoryPath: string,
   ): Promise<void> {
-    const repositoryScope = historyView(state.view);
-    const page = await readRepositoryHistory(runner, snapshot.project, {
+    const selector = repositoryHistorySelectorForSnapshot(snapshot, repositoryPath);
+    const repositoryScope = historyView(state.view) && typeof selector === 'string';
+    const page = await readRepositoryHistory(runner, selector, {
       scope: repositoryScope ? 'repository' : 'conversation',
       conversationId: repositoryScope ? undefined : snapshot.conversation?.conversation_id,
       limit: 10,
@@ -1364,7 +1409,7 @@ export function createAppStore() {
     if (!snapshot || !runner || !repositoryPath || !turn || !cursor || state.historyLoading) return;
     setState({ historyLoading: true, historyError: null });
     try {
-      const page = await readRepositoryHistory(runner, snapshot.project, {
+      const page = await readRepositoryHistory(runner, repositoryHistorySelectorForSnapshot(snapshot, repositoryPath), {
         conversationId: turn.conversation_id,
         turnId,
         view: 'logs',
@@ -1405,7 +1450,7 @@ export function createAppStore() {
     if (!snapshot || !runner || !repositoryPath || !turn || !cursor || state.historyLoading) return;
     setState({ historyLoading: true, historyError: null });
     try {
-      const page = await readRepositoryHistory(runner, snapshot.project, {
+      const page = await readRepositoryHistory(runner, repositoryHistorySelectorForSnapshot(snapshot, repositoryPath), {
         conversationId: turn.conversation_id,
         turnId,
         view: 'artifacts',
@@ -1987,6 +2032,13 @@ export function createAppStore() {
     const turns = state.historyRepository?.history.turns ?? [];
     return state.historyTurn ? turns.filter(turn => turn.turn_id === state.historyTurn) : turns;
   };
+  const currentRepositoryHistorySelector = (): RepositoryHistorySelector | null => {
+    const snapshot = state.historyRepository;
+    const repositoryPath = state.workspacePath;
+    return snapshot && repositoryPath
+      ? repositoryHistorySelectorForSnapshot(snapshot, repositoryPath)
+      : null;
+  };
   const currentRepositoryHandoff = (): OpenRepositoryOutputHandoff | null =>
     state.historyRepository?.handoff ?? null;
   const latestRepositoryTurn = (): OpenRepositoryOutputHistoryTurnsItem | null =>
@@ -2014,6 +2066,7 @@ export function createAppStore() {
     deleteProject,
     openRepository,
     closeRepository,
+    closeActiveWorkTurn,
     closeActiveRepositoryTurn,
     loadConnectionHealth,
     loadNetworkSettings,
@@ -2030,7 +2083,7 @@ export function createAppStore() {
     loadPlan,
     stopPlanObservation,
     filterRepositoryHistory, refreshRepositoryHistory, refreshRepositoryTurn, deleteRepositoryHistoryTurn, clearRepositoryHistoryTurns, resetRepositoryHistoryHandoff, loadOlderRepositoryHistory, loadRepositoryTurn, loadOlderRepositoryTurnLogs, loadOlderRepositoryTurnArtifacts, loadRepositoryLogItem,
-    repositoryTurns, currentRepositoryHandoff, latestRepositoryTurn, repositoryLogItemDetail,
+    repositoryTurns, currentRepositoryHistorySelector, currentRepositoryHandoff, latestRepositoryTurn, repositoryLogItemDetail,
     historyLink, openRepositorySourceTurn, planLink,
     loadExecutions,
     loadExecutionOutput,
