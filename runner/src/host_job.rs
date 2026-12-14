@@ -1812,7 +1812,7 @@ mod tests {
     }
 
     #[test]
-    fn turn_resources_cleanup_stops_only_recorded_temporary_ended_turn_jobs() {
+    fn artifact_preview_execution_turn_cleanup_preserves_durable_service_until_stop() {
         let root = std::env::temp_dir().join(format!("developer-resource-cleanup-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let temporary = test_running_job(&root, &root).unwrap();
@@ -1833,6 +1833,8 @@ mod tests {
         assert!(temporary.directory.join(CANCEL_FILE).exists());
         assert!(!service.directory.join(CANCEL_FILE).exists());
         assert!(!legacy.directory.join(CANCEL_FILE).exists());
+        request_stop(&root, &root, service.job_id()).unwrap();
+        assert!(service.directory.join(CANCEL_FILE).exists(), "durable managed service stops only on explicit stop/terminal/timeout");
         drop((temporary, service, legacy));
         fs::remove_dir_all(root).unwrap();
     }

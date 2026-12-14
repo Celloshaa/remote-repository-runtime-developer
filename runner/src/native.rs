@@ -297,6 +297,37 @@ fn generated_artifact_id(path: &str) -> String {
     format!("artifact-{hex}")
 }
 
+fn enrich_registered_artifact_share_metadata(
+    value: &mut Value,
+    runner_slug: &str,
+    local_origin: &str,
+    public_origin: Option<&str>,
+) -> Result<()> {
+    let Some(artifacts) = value.get_mut("artifacts").and_then(Value::as_array_mut) else {
+        return Ok(());
+    };
+    for artifact in artifacts {
+        let Some(object) = artifact.as_object_mut() else { continue; };
+        let Some(id) = object.get("id").and_then(Value::as_str).map(str::to_owned) else { continue; };
+        let Some(path) = object.get("path").and_then(Value::as_str).map(str::to_owned) else { continue; };
+        object.insert("local_path".into(), json!(path.clone()));
+        let stale = object.get("stale").and_then(Value::as_bool).unwrap_or(true);
+        if !stale && Path::new(&path).is_file() {
+            object.insert(
+                "local_url".into(),
+                json!(artifact_content_url(local_origin, runner_slug, &id)?),
+            );
+            if let Some(public_origin) = public_origin {
+                object.insert(
+                    "online_url".into(),
+                    json!(artifact_content_url(public_origin, runner_slug, &id)?),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn manage_artifacts(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
     let mut arguments = call.arguments.clone();
     arguments.remove("runner");
@@ -327,6 +358,13 @@ async fn manage_artifacts(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
     match crate::artifacts::manage(&runner.config_dir, &arguments) {
         Ok(mut value) => {
             if action == "register" {
+                let public_origin = runner.public_origin();
+                enrich_registered_artifact_share_metadata(
+                    &mut value,
+                    &runner.slug,
+                    &runner.local_origin(),
+                    public_origin.as_deref(),
+                )?;
                 let linkage = artifact_turn_linkage(runner, &linkage_arguments);
                 if let Some(object) = value.as_object_mut() {
                     object.insert("turn_linkage".into(), linkage);
@@ -4085,10 +4123,7 @@ async fn manage_execution(
                 timeout_secs,
                 colab_offload_enabled,
                 run.idempotency_key.as_deref(),
-                current_managed_job_correlation().map(|mut owner| {
-                    owner.turn_scoped = owner.turn_id.is_some();
-                    owner
-                }),
+                current_managed_job_correlation(),
             ) {
                 Ok(crate::host_job::Start::Started { job }) => {
                     // Job creation is itself an owner-state change. Wake the existing shared
@@ -5074,6 +5109,82 @@ for line in sys.stdin:
         assert_eq!(first, generated_artifact_id("/tmp/report.txt"));
         assert_ne!(first, generated_artifact_id("/tmp/other.txt"));
         assert!(first.starts_with("artifact-"));
+    }
+
+    #[test]
+    fn artifact_preview_execution_schema_teaches_model() {
+        let contract = include_str!("../../CONTRACT.json");
+        for required in [
+            "Static file/document/site -> Artifact",
+            "Interactive app with a backend -> Managed Execution",
+            "Temporary visual inspection -> Preview",
+            "Never invent a timeout",
+            "Omission means no Developer-imposed job deadline",
+            "reuse the existing running job",
+            "Turn finalization, repository lease release, Work Session closure and ChatGPT response completion do not expire it",
+            "Do not start manage_execution, a local HTTP server, Preview, Caddy, Cloudflare, a tunnel, reverse proxy or external host solely to expose static content",
+        ] {
+            assert!(contract.contains(required), "missing first-time-model lifecycle guidance: {required}");
+        }
+    }
+
+    #[test]
+    fn artifact_preview_execution_registered_artifact_share_metadata() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-artifact-share-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("report.html");
+        std::fs::write(&file, "<h1>report</h1>").unwrap();
+        let mut value = json!({
+            "artifacts":[{
+                "id":"artifact-report",
+                "path":file.to_string_lossy(),
+                "package_type":"html",
+                "sha256":"abc",
+                "stale":false
+            }]
+        });
+        enrich_registered_artifact_share_metadata(
+            &mut value,
+            "runner-a",
+            "http://127.0.0.1:8080",
+            Some("https://developer.example.test"),
+        ).unwrap();
+        let artifact = &value["artifacts"][0];
+        assert_eq!(artifact["local_path"], json!(file.to_string_lossy()));
+        assert!(artifact["local_url"].as_str().unwrap().contains("/r/runner-a/artifacts/content?id=artifact-report"));
+        assert_eq!(artifact["online_url"].as_str().unwrap(), "https://developer.example.test/r/runner-a/artifacts/content?id=artifact-report");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn artifact_preview_execution_timeout_is_optional_and_never_implicit() {
+        let unbounded = serde_json::from_value::<ManageExecutionInput>(json!({
+            "action":"run", "command":"serve"
+        })).unwrap();
+        let bounded = serde_json::from_value::<ManageExecutionInput>(json!({
+            "action":"run", "command":"serve", "timeout_secs":7200
+        })).unwrap();
+        let ManageExecutionInput::Run(unbounded) = unbounded else { panic!("expected run") };
+        let ManageExecutionInput::Run(bounded) = bounded else { panic!("expected run") };
+        assert_eq!(unbounded.timeout_secs, None);
+        assert_eq!(bounded.timeout_secs, Some(7200));
+    }
+
+    #[tokio::test]
+    async fn artifact_preview_execution_managed_job_is_not_turn_scoped() {
+        let slot = Arc::new(Mutex::new(Some(json!({
+            "session_id":"conversation-a",
+            "turn_id":"turn-a",
+            "linked_event_id":"request:event-a"
+        }))));
+        POST_TOOL_CORRELATION.scope(slot, async {
+            let owner = current_managed_job_correlation().expect("managed execution correlation");
+            assert_eq!(owner.turn_id.as_deref(), Some("turn-a"));
+            assert!(!owner.turn_scoped, "durable managed jobs must outlive the Turn");
+        }).await;
     }
 
     #[test]
