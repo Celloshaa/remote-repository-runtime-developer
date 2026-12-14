@@ -75,7 +75,7 @@ test('Preview uses existing lifecycle and artifact inventory with non-destructiv
   assert.match(store,/async function openRepositorySourceTurn/);
   assert.match(store,/conversationId, turnId, view: 'details'/);
   assert.match(component,/kind==='browser'&&item\.state==='open'/);
-  assert.match(component,/setPreviewState\(item,false\)/);
+  assert.match(component,/setPreviewState\(item,item\.state==='closed'\)/);
   assert.match(component,/closeBrowserTab/);
   assert.match(component,/Close tab/);
   assert.doesNotMatch(component,/item\.kind==='browser'[\s\S]{0,300}setPreviewState\(item,true\)/);

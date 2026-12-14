@@ -279,7 +279,8 @@ test('manual active Turn close uses repository lifecycle authority and refreshes
   assert.match(close, /target\?\.status !== 'active'/);
   assert.match(close, /await refreshRepositoryHistory\(repositoryPath, conversationId\)/);
   assert.match(close, /refreshed\.status !== 'active'/);
-  assert.match(close, /await closeRepositoryTurn\(runner, snapshot\.project, conversationId, turnId\)/);
+  assert.match(close, /repositoryHistorySelectorForSnapshot\(snapshot, repositoryPath\)/);
+  assert.match(close, /await closeRepositoryTurn\([\s\S]*conversationId,[\s\S]*turnId/);
   assert.match(close, /await reloadRepositoryHistoryAfterMutation\(snapshot, runner, repositoryPath\)/);
   assert.match(store, /'close_repository'/);
   assert.match(store, /closeActiveRepositoryTurn,/);
@@ -291,7 +292,7 @@ test('repository switching clears owner Conversation Turn detail state before lo
   assert.match(store, /historyRepository: null/);
   assert.match(store, /historyTurn: null/);
   assert.match(store, /historyDetails: \{\}/);
-  assert.match(store, /if \(path\) void refreshRepositoryHistory\(path\)/);
+  assert.match(store, /if \(path\) void refreshRepositoryHistory\(path, context\.conversation \|\| undefined\)/);
   assert.match(store, /state\.selectedRunner === runner/);
   assert.match(store, /state\.workspacePath === repositoryPath/);
   assert.match(store, /current\?\.conversation\?\.conversation_id === snapshot\.conversation\?\.conversation_id/);
@@ -397,6 +398,7 @@ test('Console details are a single prompt-free request and explicit prompt hydra
   const requests: any[] = [];
   const load = storeFunction('loadRepositoryTurn', '  async function refreshRepositoryTurn(', {
     state, setState: (next: any) => Object.assign(state, next), historyIdentityCurrent: () => true,
+    repositoryHistorySelectorForSnapshot: () => 'repo',
     readRepositoryHistory: async (_r: string, _p: string, query: any) => {
       requests.push(query); return { history: { turns: [{ turn_id: 'T', conversation_id: 'chat', hydrated: query.view === 'details', ...(query.view === 'prompt' ? { user_prompt: 'exact full prompt' } : { log_items: [{ item_id: 'L' }], artifacts: [] }) }] } };
     },
@@ -461,6 +463,7 @@ test('a reloaded older Turn hydrates from its exact deep link without guessing a
     const load = storeFunction('loadRepositoryTurn', '\n  async function openRepositorySourceTurn(', {
       state, location:{hash:'#workspace?view=console&turn=older&conversation=conversation-older'},
       setState:(update:any)=>Object.assign(state,update),
+      repositoryHistorySelectorForSnapshot: () => 'project',
       readRepositoryHistory:async (...args:any[])=>{ requests.push(args); return {history:{turns:[{
         turn_id:'older',conversation_id:returnedConversation,metadata:{},log_items:[],artifacts:[],
       }]}}; },
