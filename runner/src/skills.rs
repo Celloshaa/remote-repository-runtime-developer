@@ -9,6 +9,7 @@ use std::path::{Component, Path, PathBuf};
 
 const ORIGIN: &str = ".developer-origin.json";
 const CURRENT: &str = ".developer-current.json";
+const SYSTEM_OVERRIDES_DIR: &str = "system-skill-overrides";
 const SYSTEM: &[&str] = &["efficient-continuous-delivery"];
 const CORE: &[&str] = &["chrome-devtools", "developer-workflow"];
 
@@ -38,16 +39,19 @@ fn name(value: &str) -> Result<()> {
     Ok(())
 }
 
-fn managed_alias_package(config_dir: &Path, alias: &str) -> Result<Option<PathBuf>> {
-    let current = config_dir.join(SKILLS_DIR).join(alias);
-    let metadata = match fs::symlink_metadata(&current) {
+fn managed_pointer_package(
+    config_dir: &Path,
+    alias: &str,
+    current: &Path,
+) -> Result<Option<PathBuf>> {
+    let metadata = match fs::symlink_metadata(current) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     if metadata.file_type().is_symlink() {
         let package =
-            fs::canonicalize(&current).context("installed imported Skill alias is unavailable")?;
+            fs::canonicalize(current).context("installed imported Skill alias is unavailable")?;
         return Ok(package.join(ORIGIN).is_file().then_some(package));
     }
     if !metadata.is_dir() {
@@ -83,8 +87,24 @@ fn managed_alias_package(config_dir: &Path, alias: &str) -> Result<Option<PathBu
     Ok(Some(canonical))
 }
 
+fn managed_alias_package(config_dir: &Path, alias: &str) -> Result<Option<PathBuf>> {
+    let current = config_dir.join(SKILLS_DIR).join(alias);
+    managed_pointer_package(config_dir, alias, &current)
+}
+
+fn managed_system_override(config_dir: &Path, alias: &str) -> Result<Option<PathBuf>> {
+    if !SYSTEM.contains(&alias) {
+        return Ok(None);
+    }
+    let current = config_dir.join(SYSTEM_OVERRIDES_DIR).join(alias);
+    managed_pointer_package(config_dir, alias, &current)
+}
+
 pub(crate) fn active_root(config_dir: &Path, alias: &str) -> Result<PathBuf> {
     name(alias)?;
+    if let Some(package) = managed_system_override(config_dir, alias)? {
+        return Ok(package);
+    }
     #[cfg(windows)]
     if let Some(path) = crate::windows_release::packaged_skill_path(config_dir, alias) {
         return fs::canonicalize(path).context("packaged capability is unavailable");
@@ -247,8 +267,23 @@ pub(crate) fn lifecycle_class(
 }
 
 fn provenance(class: &str, package: Option<&PathBuf>) -> Result<Value> {
+    if class == "system" {
+        if let Some(path) = package {
+            if path.join(ORIGIN).is_file() {
+                let origin: Value = serde_json::from_slice(&fs::read(path.join(ORIGIN))?)?;
+                return Ok(json!({
+                    "kind":"managed-system-override",
+                    "source_url":origin["source_url"],
+                    "version":origin["version"],
+                    "package_sha256":origin["sha256"],
+                    "fallback":"release"
+                }));
+            }
+        }
+        return Ok(json!({"kind":"release"}));
+    }
     Ok(match class {
-        "system" | "core" => json!({"kind":"release"}),
+        "core" => json!({"kind":"release"}),
         "imported" => {
             let path = package.context("imported Skill package is unavailable")?;
             let origin: Value = serde_json::from_slice(&fs::read(path.join(ORIGIN))?)?;
@@ -343,10 +378,15 @@ pub fn inventory(config_dir: &Path) -> Result<Value> {
         let mut blocked_actions = Vec::<Value>::new();
 
         if class == "system" {
+            if package.is_some_and(|path| path.join(ORIGIN).is_file()) {
+                allowed_actions.push("update");
+            } else {
+                allowed_actions.push("install");
+            }
             for action in ["disable", "remove", "reinstall"] {
                 blocked_actions.push(blocked(
                     action,
-                    "mandatory system Skill is release-owned and always active",
+                    "mandatory system Skill is always active; its managed content override changes only on an explicit owner request",
                 ));
             }
         } else if removed {
@@ -482,8 +522,8 @@ fn import_with_mode(
     mode: ImportMode,
 ) -> Result<Value> {
     name(alias)?;
-    if CORE.contains(&alias) || SYSTEM.contains(&alias) {
-        bail!("release-owned core/system skills cannot be replaced by imports");
+    if CORE.contains(&alias) {
+        bail!("release-owned core skills cannot be replaced by imports");
     }
     let url =
         reqwest::Url::parse(source_url).context("source_url must identify the upstream package")?;
@@ -533,9 +573,18 @@ fn import_with_mode(
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     let destination = config_dir.join("skill-packages").join(alias).join(&hash);
-    let current = config_dir.join(SKILLS_DIR).join(alias);
+    let system_override = SYSTEM.contains(&alias);
+    let current = if system_override {
+        config_dir.join(SYSTEM_OVERRIDES_DIR).join(alias)
+    } else {
+        config_dir.join(SKILLS_DIR).join(alias)
+    };
     let current_metadata = fs::symlink_metadata(&current).ok();
-    let current_package = managed_alias_package(config_dir, alias)?;
+    let current_package = if system_override {
+        managed_system_override(config_dir, alias)?
+    } else {
+        managed_alias_package(config_dir, alias)?
+    };
     if current_metadata.is_some() && current_package.is_none() {
         bail!("existing unmanaged capability is preserved; install under a new name");
     }
@@ -1135,26 +1184,64 @@ mod tests {
     }
 
     #[test]
-    fn delivery_guidance_system_skill_is_in_every_snapshot_and_not_manageable() {
+    fn delivery_guidance_system_skill_is_mandatory_and_runtime_overrideable() {
         let root =
             std::env::temp_dir().join(format!("developer-system-skill-{}", uuid::Uuid::new_v4()));
         let config_dir = root.join("instance");
         initialize(&config_dir);
+        let alias = "efficient-continuous-delivery";
 
-        let lease = snapshot(&config_dir, &[]).unwrap();
-        assert!(lease.contains_key("efficient-continuous-delivery"));
-
+        let release_lease = snapshot(&config_dir, &[]).unwrap();
+        assert!(release_lease.contains_key(alias));
         let listed = inventory(&config_dir).unwrap();
         let skill = listed["skills"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|row| row["name"] == "efficient-continuous-delivery")
+            .find(|row| row["name"] == alias)
             .unwrap();
         assert_eq!(skill["enabled"], true);
         assert_eq!(skill["lifecycle_class"], "system");
-        assert!(set_enabled(&config_dir, "efficient-continuous-delivery", false).is_err());
-        assert!(remove_skill(&config_dir, "efficient-continuous-delivery").is_err());
+        assert!(skill["allowed_actions"].as_array().unwrap().contains(&json!("install")));
+
+        let source = source(&root, alias, "owner policy v1");
+        install(
+            &config_dir,
+            alias,
+            &source,
+            "https://example.test/efficient-continuous-delivery",
+            "owner-1",
+        )
+        .unwrap();
+        let managed_lease = snapshot(&config_dir, &[]).unwrap();
+        assert!(read(&managed_lease[alias], "SKILL.md").unwrap().contains("owner policy v1"));
+
+        fs::write(
+            source.join("SKILL.md"),
+            format!("---\nname: {alias}\ndescription: fixture\n---\nowner policy v2"),
+        )
+        .unwrap();
+        update(
+            &config_dir,
+            alias,
+            &source,
+            "https://example.test/efficient-continuous-delivery",
+            "owner-2",
+        )
+        .unwrap();
+        let updated_lease = snapshot(&config_dir, &[]).unwrap();
+        assert!(read(&updated_lease[alias], "SKILL.md").unwrap().contains("owner policy v2"));
+        let listed = inventory(&config_dir).unwrap();
+        let skill = listed["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == alias)
+            .unwrap();
+        assert!(skill["allowed_actions"].as_array().unwrap().contains(&json!("update")));
+        assert_eq!(skill["provenance"]["kind"], "managed-system-override");
+        assert!(set_enabled(&config_dir, alias, false).is_err());
+        assert!(remove_skill(&config_dir, alias).is_err());
 
         fs::remove_dir_all(root).unwrap();
     }

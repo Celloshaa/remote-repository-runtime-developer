@@ -83,7 +83,7 @@ impl Ruleset {
             for base in &rule.creation_bases { self.rule(base).context("creation base is not an allowed branch")?; }
         }
         // Same bootstrap bound as repository policy: both are rendered into model context.
-        if serde_json::to_vec_pretty(self)?.len() > crate::repository_policy::MAX_BYTES { bail!("Git rules exceed the 8 KiB repository instruction boundary"); }
+        if serde_json::to_vec_pretty(self)?.len() > crate::repository_policy::MAX_BYTES { bail!("Git rules exceed the 32 KiB repository instruction boundary"); }
         Ok(())
     }
     // Explore the regex engine's finite state graph once at installation. This
@@ -226,7 +226,7 @@ fn load_installed(root: &Path, onboarding: bool) -> Result<Ruleset> {
     normal(&path, false)?;
     let mut bytes = vec![];
     File::open(path)?.take((crate::repository_policy::MAX_BYTES + 1) as u64).read_to_end(&mut bytes)?;
-    if bytes.len() > crate::repository_policy::MAX_BYTES { bail!("Git rules exceed the 8 KiB repository instruction boundary"); }
+    if bytes.len() > crate::repository_policy::MAX_BYTES { bail!("Git rules exceed the 32 KiB repository instruction boundary"); }
     let rules: Ruleset = serde_json::from_slice(&bytes).context("invalid repository Git rules")?;
     rules.validate()?; verify_hook(root, &directory)?;
     Ok(rules)

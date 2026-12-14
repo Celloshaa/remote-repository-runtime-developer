@@ -4,8 +4,8 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 pub(crate) const PATH: &str = ".developer/PROJECT_POLICY.md";
-// Small advisory bootstrap text, also fitting the existing 16 KiB owner API boundary.
-pub(crate) const MAX_BYTES: usize = 8 * 1024;
+// Shared repository instruction boundary for owner-editable policy and Git rules.
+pub(crate) const MAX_BYTES: usize = 32 * 1024;
 
 #[cfg(unix)]
 fn directory(root: &Path, create: bool) -> Result<Option<fs::File>> {
@@ -148,10 +148,10 @@ mod tests {
         assert!(!context.contains("First policy"));
         assert_eq!(fs::read_to_string(root.join(PATH)).unwrap(), "Updated policy");
         let too_large = "x".repeat(MAX_BYTES + 1);
-        assert!(write(&root, &too_large).unwrap_err().to_string().contains("8192"));
+        assert!(write(&root, &too_large).unwrap_err().to_string().contains("32768"));
         assert_eq!(read(&root).unwrap().as_deref(), Some("Updated policy"));
         fs::write(root.join(PATH), too_large).unwrap();
-        assert!(read(&root).unwrap_err().to_string().contains("8192"));
+        assert!(read(&root).unwrap_err().to_string().contains("32768"));
         fs::write(root.join(PATH), [0xff]).unwrap();
         assert!(read(&root).unwrap_err().to_string().contains("UTF-8"));
         fs::remove_file(root.join(PATH)).unwrap();

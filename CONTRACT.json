@@ -6928,7 +6928,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Manage Runner-global Agent Skills. list reports installed/enabled/removed state, provenance, dependencies, and backend-derived allowed/blocked actions. install adds a new Developer-managed Skill and enables it globally for new leases; update preserves source identity; enable/disable changes the Runner-global active set for new leases; remove takes a Skill out of the Runner registry while retaining immutable package history; reinstall restores a removed Skill or repairs an installed managed package when available. baseline enables an approved Skill closure globally. Skills are never owned by Projects. Call directly without a repository or lease.",
+      "description": "Manage Runner-global Agent Skills. list reports installed/enabled/removed state, provenance, dependencies, and backend-derived allowed/blocked actions. install adds a new Developer-managed Skill and enables it globally for new leases; update preserves source identity; enable/disable changes the Runner-global active set for new leases; remove takes a Skill out of the Runner registry while retaining immutable package history; reinstall restores a removed Skill or repairs an installed managed package when available. The mandatory system delivery Skill remains always active, but its content may use a managed runtime override for new leases; models may install or update that system override only when the current owner explicitly requests the policy change, never autonomously. baseline enables an approved Skill closure globally. Skills are never owned by Projects. Call directly without a repository or lease.",
       "inputSchema": {
         "oneOf": [
           {
