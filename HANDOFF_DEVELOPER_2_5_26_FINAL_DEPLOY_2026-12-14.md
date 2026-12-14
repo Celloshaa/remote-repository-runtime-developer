@@ -19,11 +19,18 @@ Critical owner constraints:
 
 ## Exact current source state
 
-Clean `main` and `origin/main` were both:
+After this handoff itself was committed/published, clean `main` and `origin/main` are both:
+
+`535dcb74fa0d13c6ac8d84a181067dcb5875c6a5`
+
+That commit is **handoff-only** (`Add Developer 2.5.26 deploy handoff`). The underlying release-code candidate that produced the still-unresolved generated-source failure is its parent:
 
 `918ee4c4d3d354121b52b49e527177a9107b11f6`
 
+Do **not** reset main back to `918ee4c`. Apply the exact hosted generated patch on top of the current clean main. The resulting post-generated-sync commit becomes `FINAL_SHA` for verify/build/deploy/release.
+
 Recent commits:
+- `535dcb7` Add Developer 2.5.26 deploy handoff
 - `918ee4c` Sync Developer 2.5.26 contract version
 - `4a783c6` Bump Developer release to 2.5.26
 - `b671068` Clarify artifact preview execution lifecycles
