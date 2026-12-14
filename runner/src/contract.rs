@@ -53,7 +53,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 
 pub const CONTRACT_SHA256: &str =
     "e24a1a2edde017d2e0668c57a048eeee8e31169cacd289abe835a350235b16b5";
-pub const RELEASE_VERSION: &str = "2.5.25";
+pub const RELEASE_VERSION: &str = "2.5.26";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
@@ -225,7 +225,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "2.5.25"
+      "version": "2.5.26"
     }
   },
   "cacheScope": "private",
@@ -235,7 +235,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
       "ir.7x0.developer/contractGeneration": {
         "contract_sha256": "e24a1a2edde017d2e0668c57a048eeee8e31169cacd289abe835a350235b16b5",
         "mcp_revision": "2026-07-28",
-        "release_version": "2.5.25"
+        "release_version": "2.5.26"
       }
     },
     "tools": {}
@@ -14644,7 +14644,7 @@ pub enum VersionResponseMcpRevision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VersionResponseReleaseVersion {
     #[default]
-    #[serde(rename = "2.5.25")]
+    #[serde(rename = "2.5.26")]
     V2525,
 }
 
