@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: ddc35f1249adc196c2003dbf3e02c54736e7e33cbaf9007e5838b5ea0f02a201
+// sha256: 3829854a004a3ac99dc550268762ef29fed8d91ebaeeddb920989931afe8a7d3
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,8 +52,8 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "ddc35f1249adc196c2003dbf3e02c54736e7e33cbaf9007e5838b5ea0f02a201";
-pub const RELEASE_VERSION: &str = "2.5.26";
+    "3829854a004a3ac99dc550268762ef29fed8d91ebaeeddb920989931afe8a7d3";
+pub const RELEASE_VERSION: &str = "2.5.27";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
@@ -225,7 +225,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "2.5.26"
+      "version": "2.5.27"
     }
   },
   "cacheScope": "private",
@@ -233,9 +233,9 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "ddc35f1249adc196c2003dbf3e02c54736e7e33cbaf9007e5838b5ea0f02a201",
+        "contract_sha256": "3829854a004a3ac99dc550268762ef29fed8d91ebaeeddb920989931afe8a7d3",
         "mcp_revision": "2026-07-28",
-        "release_version": "2.5.26"
+        "release_version": "2.5.27"
       }
     },
     "tools": {}
@@ -3627,7 +3627,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Manage Runner-global Agent Skills. list reports installed/enabled/removed state, provenance, dependencies, and backend-derived allowed/blocked actions. install adds a new Developer-managed Skill and enables it globally for new leases; update preserves source identity; enable/disable changes the Runner-global active set for new leases; remove takes a Skill out of the Runner registry while retaining immutable package history; reinstall restores a removed Skill or repairs an installed managed package when available. baseline enables an approved Skill closure globally. Skills are never owned by Projects. Call directly without a repository or lease.",
+    "description": "Manage Runner-global Agent Skills. list reports installed/enabled/removed state, provenance, dependencies, and backend-derived allowed/blocked actions. install adds a new Developer-managed Skill and enables it globally for new leases; update preserves source identity; enable/disable changes the Runner-global active set for new leases; remove takes a Skill out of the Runner registry while retaining immutable package history; reinstall restores a removed Skill or repairs an installed managed package when available. The mandatory system delivery Skill remains always active, but its content may use a managed runtime override for new leases; models may install or update that system override only when the current owner explicitly requests the policy change, never autonomously. baseline enables an approved Skill closure globally. Skills are never owned by Projects. Call directly without a repository or lease.",
     "inputSchema": {
       "oneOf": [
         {
@@ -14644,8 +14644,8 @@ pub enum VersionResponseMcpRevision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VersionResponseReleaseVersion {
     #[default]
-    #[serde(rename = "2.5.26")]
-    V2526,
+    #[serde(rename = "2.5.27")]
+    V2527,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
