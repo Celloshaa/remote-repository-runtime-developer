@@ -35,6 +35,8 @@ const VERSION_PATH: &str = "/version";
 const JSON: &str = "application/json";
 const EVENT_STREAM: &str = "text/event-stream";
 pub(crate) const OWNER_CAPABILITY_BODY_LIMIT: usize = 16 * 1024;
+
+const OWNER_PROJECT_BODY_LIMIT: usize = crate::repository_policy::MAX_BYTES + 1024;
 // CONTRACT.json.heavyCompute.internalHeader. Missing/unknown is deliberately LOCAL.
 const HEAVY_COMPUTE_HEADER: &str = "X-Repository-Heavy-Compute";
 #[cfg(windows)]
@@ -2815,7 +2817,7 @@ async fn owner_projects_route(runner: &Runner, request: Request<Incoming>) -> Re
     }
 
     let method = request.method().clone();
-    let bytes = match Limited::new(request.into_body(), OWNER_CAPABILITY_BODY_LIMIT)
+    let bytes = match Limited::new(request.into_body(), OWNER_PROJECT_BODY_LIMIT)
         .collect()
         .await
     {
