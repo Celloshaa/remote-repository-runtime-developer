@@ -9138,7 +9138,7 @@
       "publicMcp": 0
     }
   },
-  "version": "2.5.26",
+  "version": "2.5.27",
   "versionEndpoint": {
     "contentType": "application/json",
     "http": 200,
