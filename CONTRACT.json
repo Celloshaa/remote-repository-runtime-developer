@@ -9046,7 +9046,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "2.5.26"
+          "version": "2.5.27"
         }
       },
       "cacheScope": "private",
@@ -9120,7 +9120,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "2.5.26"
+          "version": "2.5.27"
         }
       },
       "cacheScope": "private",
