@@ -139,6 +139,10 @@ def main():
         assert.equal(await getDataDir(), expected);
     """, shrimp_paths.as_uri(), env=environment)
     expose_browser_page_identity(tooling / 'node_modules/chrome-devtools-mcp')
+    floe_patch = tooling / 'patch-floebrowser-fidelity.mjs'
+    shutil.copy2(root / 'setup/tooling/patch-floebrowser-fidelity.mjs', floe_patch)
+    run(node, floe_patch, tooling / 'node_modules/@floegence/floebrowser', env=environment)
+    floe_patch.unlink()
     esbuild = tooling / 'node_modules/.bin/esbuild'
     run(
         esbuild,

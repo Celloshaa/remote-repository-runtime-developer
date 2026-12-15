@@ -114,7 +114,8 @@ async function projectionFor(target, publicId) {
   const source = await sourceBrowser.adopt(page, publicId);
   const projection = await BrowserProjection.attach(source, {
     authorize: async () => true,
-    resourceURL: (id) => `/browser/${publicId}/assets/${encodeURIComponent(id)}`,
+    resourceURL: (id, tab) =>
+      `/browser/${publicId}/assets/${encodeURIComponent(tab)}/${encodeURIComponent(id)}`,
   });
   const entry = {
     target,
@@ -259,8 +260,14 @@ async function handleHttp(request, response) {
   }
 
   if (path.startsWith('assets/')) {
-    const id = decodeURIComponent(path.slice(7));
-    if (!id || id.includes('/')) {
+    const [encodedTab, encodedId, extra] = path.slice(7).split('/');
+    if (!encodedTab || !encodedId || extra !== undefined) {
+      respond(response, 404, 'Source resource unavailable');
+      return;
+    }
+    const tab = decodeURIComponent(encodedTab);
+    const id = decodeURIComponent(encodedId);
+    if (tab !== context.publicId || !id || id.includes('/')) {
       respond(response, 404, 'Source resource unavailable');
       return;
     }
