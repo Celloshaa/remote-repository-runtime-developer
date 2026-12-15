@@ -9046,7 +9046,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "2.5.25"
+          "version": "2.5.26"
         }
       },
       "cacheScope": "private",
@@ -9120,7 +9120,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "2.5.25"
+          "version": "2.5.26"
         }
       },
       "cacheScope": "private",
@@ -9138,7 +9138,7 @@
       "publicMcp": 0
     }
   },
-  "version": "2.5.25",
+  "version": "2.5.26",
   "versionEndpoint": {
     "contentType": "application/json",
     "http": 200,
@@ -9155,7 +9155,7 @@
           "const": "2026-07-28"
         },
         "release_version": {
-          "const": "2.5.25"
+          "const": "2.5.26"
         }
       },
       "required": [
