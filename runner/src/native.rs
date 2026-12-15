@@ -4731,8 +4731,9 @@ for line in sys.stdin:
         assert_ne!(opened["isError"], true, "{opened}");
         let opened = &opened["structuredContent"];
         let instructions = opened["instructions"].as_str().unwrap();
-        assert_eq!(instructions.matches("inspect/edit -> cheap local sanitation -> smallest invalidated hosted gate").count(), 1);
-        assert!(instructions.contains("release same accepted artifact"));
+        assert_eq!(instructions.matches("No invalidation -> no rerun").count(), 1);
+        assert!(instructions.contains("same artifact"));
+        assert!(instructions.contains("discover_tools"));
         let token = opened["lease"].as_str().unwrap();
         let turn = opened["turn_id"].as_str().unwrap();
         let session = opened["work_session"].as_str().unwrap();
