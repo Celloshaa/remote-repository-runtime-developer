@@ -15,13 +15,6 @@ pub(crate) async fn reconcile(runner: &crate::server::Runner) -> Vec<String> {
         },
         Err(error) => errors.push(format!("Resource ownership discovery: {error:#}")),
     }
-    #[cfg(target_os = "linux")]
-    {
-        let live_workspaces = runner.leases.live_leases().iter().map(|lease| lease.canonical_repository.clone()).collect();
-        if let Err(error) = crate::linux_browser::reconcile_ended_targets(config, Some(&live_workspaces)).await {
-            errors.push(format!("Browser cleanup: {error:#}"));
-        }
-    }
     errors
 }
 
@@ -67,16 +60,6 @@ pub(crate) async fn quiesce_idle_resources(runner: &crate::server::Runner, now: 
             lease.runtime.close_providers().await;
             lease.activity.changed.notify_waiters();
             continue;
-        }
-        #[cfg(target_os = "linux")]
-        {
-            for session in &sessions {
-                if let Some(turn) = session.current_turn_id() {
-                    if let Err(error) = crate::linux_browser::close_turn_targets(&runner.config_dir, &lease.canonical_repository, &session.id, &turn).await {
-                        errors.push(format!("Idle Browser cleanup: {error:#}"));
-                    }
-                }
-            }
         }
         // Only temporary static-view jobs are disposable; arbitrary managed apps/jobs survive.
         match crate::host_job::running_jobs(&runner.config_dir, &lease.canonical_repository) {

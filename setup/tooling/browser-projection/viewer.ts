@@ -20,11 +20,6 @@ const view = new DOMBrowserView(mount, connection, {
     }),
 });
 
-// "fit" scales the projected DOM locally. Unlike "responsive", it never sends
-// a source viewport command, so the Developer-owned Chrome tab keeps its real
-// viewport/device metrics.
-view.setViewportMode('fit');
-
 window.addEventListener(
   'pagehide',
   () => {

@@ -134,6 +134,12 @@ test('Browser preview stays a fixed-origin natural FloeBrowser projection with e
   const projection = readFileSync('runner/src/browser_projection.rs', 'utf8');
   const host = readFileSync('setup/tooling/browser-projection/host.mjs', 'utf8');
   const viewer = readFileSync('setup/tooling/browser-projection/viewer.ts', 'utf8');
+  const linuxComponents = readFileSync('desktop/packaging/linux/build-components.py', 'utf8');
+  const linuxBrowser = readFileSync('runner/src/linux_browser.rs', 'utf8');
+  const browserTargets = readFileSync('runner/src/linux_browser_targets.rs', 'utf8');
+  const turnResources = readFileSync('runner/src/turn_resources.rs', 'utf8');
+  const native = readFileSync('runner/src/native.rs', 'utf8');
+  const runtime = readFileSync('runner/src/runtime.rs', 'utf8');
 
   assert.match(previewPanel, /url\.origin===window\.location\.origin&&url\.pathname===`\/browser\/\$\{item\.id\}\/`/);
   assert.match(previewPanel, /closeTab\(item\)/);
@@ -150,7 +156,19 @@ test('Browser preview stays a fixed-origin natural FloeBrowser projection with e
   assert.doesNotMatch(host, /Page\.startScreencast|Emulation\.setDeviceMetricsOverride|Input\./);
   assert.match(viewer, /DOMBrowserView/);
   assert.match(viewer, /webSocketConnection/);
-  assert.match(viewer, /setViewportMode\('fit'\)/);
+  assert.doesNotMatch(viewer, /setViewportMode\('fit'\)/);
+  assert.doesNotMatch(linuxComponents, /patch-floebrowser-fidelity/);
+  assert.equal(existsSync('setup/tooling/patch-floebrowser-fidelity.mjs'), false);
+  assert.match(linuxBrowser, /Target lifetime is explicit-close-only/);
+  assert.match(linuxBrowser, /pub\(crate\) async fn release_if_unowned/);
+  assert.match(linuxBrowser, /inventory\(\)\.is_empty\(\)/);
+  assert.doesNotMatch(linuxBrowser, /close_turn_targets|reconcile_ended_targets/);
+  assert.doesNotMatch(turnResources, /close_turn_targets|reconcile_ended_targets|Idle Browser cleanup/);
+  assert.doesNotMatch(native, /close_turn_targets|reconcile_ended_targets/);
+  assert.match(browserTargets, /pub session: String/);
+  assert.doesNotMatch(browserTargets, /pub turn_id: String/);
+  assert.doesNotMatch(runtime, /Browser page creation requires an active Turn/);
+  assert.match(runtime, /actual == "close_page"[\s\S]*release_if_unowned/);
 });
 
 test('hosted verify is branch-scoped while canonical build and release stay main-gated', () => {

@@ -303,11 +303,11 @@ async fn reconnect(browser: &mut Browser) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn claim(target: &str, session: &str, turn_id: &str, repository: &Path, project: Option<&str>) -> Result<()> {
+pub(crate) async fn claim(target: &str, session: &str, repository: &Path, project: Option<&str>) -> Result<()> {
     let current = state().lock().await;
     let browser = current.as_ref().context("BROWSER_NOT_STARTED")?;
     browser.pages.lock().expect("Browser pages").claim(target, super::linux_browser_targets::PageOwner {
-        session: session.to_owned(), turn_id: turn_id.to_owned(), repository: repository.to_path_buf(), project: project.map(str::to_owned),
+        session: session.to_owned(), repository: repository.to_path_buf(), project: project.map(str::to_owned),
     })
 }
 
@@ -360,68 +360,30 @@ async fn close_target(browser: &mut Browser, target: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn close_owned_target(config: &Path, target: &str) -> Result<()> {
-    let endpoint = existing_endpoint(config).await?;
-    let mut current = state().lock().await;
-    let browser = current.as_mut().context("BROWSER_NOT_STARTED")?;
-    if browser.endpoint != endpoint { bail!("BROWSER_INSTANCE_MISMATCH: managed browser identity changed"); }
-    close_target(browser, target).await
-}
-
-pub(crate) async fn close_turn_targets(config: &Path, repository: &Path, session: &str, turn_id: &str) -> Result<()> {
+pub(crate) async fn release_if_unowned(config: &Path) -> Result<()> {
     let mut current = state().lock().await;
     let Some(browser) = current.as_mut().filter(|browser| browser.config == config) else { return Ok(()); };
     reconnect(browser).await?;
     browser.observer.snapshot().await?;
-    let targets = browser.pages.lock().expect("Browser pages").owned_by_turn(repository, session, turn_id);
-    let mut failures = Vec::new();
-    for target in targets {
-        if let Err(error) = close_target(browser, &target).await {
-            failures.push(format!("{target}: {error:#}"));
-        }
-    }
-    if !failures.is_empty() { bail!("BROWSER_TURN_CLEANUP_FAILED: {}", failures.join("; ")); }
-    let idle = browser.pages.lock().expect("Browser pages").inventory().is_empty();
-    if idle {
-        let managed = config == Path::new(INSTALLED_INSTANCE);
-        *current = None;
-        drop(current);
-        if managed { stop_managed(config).await?; }
-    }
+    if !browser.pages.lock().expect("Browser pages").inventory().is_empty() { return Ok(()); }
+    let managed = config == Path::new(INSTALLED_INSTANCE);
+    *current = None;
+    drop(current);
+    if managed { stop_managed(config).await?; }
     Ok(())
 }
 
-/// Reconcile only recorded ownership against durable Turn state; never infer ownership.
-pub(crate) fn reconcile_ended_targets<'a>(config: &'a Path, live_workspaces: Option<&'a std::collections::HashSet<std::path::PathBuf>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
-    // Observer startup can schedule descendant cleanup. Give that recursive
-    // async dependency an explicit Send boundary for the existing runtime.
-    Box::pin(async move {
-    // Rediscover the same managed Chrome after a Runner restart; never launch another root.
-    let profile = crate::resource_resolver::Resolver::new(config).browser_profile()?.path;
-    if profile_roots(&profile)?.is_empty() { return Ok(()); }
-    if state().lock().await.is_none() { existing_endpoint(config).await?; }
-    let mut current = state().lock().await;
-    let Some(browser) = current.as_mut() else { return Ok(()); };
-    reconnect(browser).await?;
-    browser.observer.snapshot().await?;
-    let pages = browser.pages.lock().expect("Browser pages").inventory();
-    let mut failures = Vec::new();
-    for page in pages {
-        let history = crate::repository_history::RepositoryHistory::open(config, &page.owner.repository)?;
-        let turn = history.turn(&page.owner.session, &page.owner.turn_id)?;
-        // A stopped Runner has no live lease. Preserve only a genuine owner exchange;
-        // other recorded disposable tabs no longer have an executing owner.
-        let preserve = turn.is_some_and(|turn| turn.status == "active")
-            && (live_workspaces.is_none_or(|roots| roots.contains(&page.owner.repository)) || history.has_pending_owner_input(&page.owner.turn_id)?);
-        if !preserve {
-            if let Err(error) = close_target(browser, &page.target).await {
-                failures.push(format!("{}: {error:#}", page.target));
-            }
-        }
+pub(crate) async fn close_owned_target(config: &Path, target: &str) -> Result<()> {
+    let endpoint = existing_endpoint(config).await?;
+    {
+        let mut current = state().lock().await;
+        let browser = current.as_mut().context("BROWSER_NOT_STARTED")?;
+        if browser.endpoint != endpoint { bail!("BROWSER_INSTANCE_MISMATCH: managed browser identity changed"); }
+        close_target(browser, target).await?;
     }
-    if !failures.is_empty() { bail!("{}", failures.join("; ")); }
-    Ok(())
-    })
+    // Target lifetime is explicit-close-only. Semantic Turn/session cleanup never closes pages.
+    // Both explicit close entry points converge on one zero-owned release policy.
+    release_if_unowned(config).await
 }
 
 fn profile_roots(profile: &Path) -> Result<Vec<u32>> {
@@ -906,7 +868,7 @@ mod tests {
             // cannot prevent that callback.
             stage.set("parent target activation");
             cdp(&mut first_socket, 17, "Target.activateTarget", serde_json::json!({"targetId":parent_target})).await;
-            claim(parent_target, "fixture", &fixture_turn.turn_id, &root, Some("fixture")).await.unwrap();
+            claim(parent_target, "fixture", &root, Some("fixture")).await.unwrap();
             stage.set("parent rendered document record");
             let parent = records.recv().await.unwrap();
             compare_desktop(&parent, &parent);
@@ -964,22 +926,24 @@ mod tests {
             let reattached = records.recv().await.unwrap();
             assert_eq!(reattached["phase"], "/after-observer-restart");
             compare_desktop(&parent, &reattached);
-            stage.set("Turn cleanup and confirmed manual close");
+            stage.set("Turn persistence and confirmed explicit close");
             let inventory = cdp(&mut first_socket, 17, "Target.getTargets", serde_json::json!({})).await;
             let tab_id = inventory["targetInfos"].as_array().unwrap().iter()
                 .find(|target| target["url"] == format!("{origin}/new-tab")).unwrap()["targetId"].as_str().unwrap().to_owned();
-            claim(&tab_id, "fixture", "previous-turn", &root, Some("fixture")).await.unwrap();
+            claim(&tab_id, "fixture", &root, Some("fixture")).await.unwrap();
             let user = cdp(&mut first_socket, 18, "Target.createTarget", serde_json::json!({"url":"about:blank#user-owned"})).await;
             let user_id = user["targetId"].as_str().unwrap();
-            close_turn_targets(&root, &root, "fixture", &fixture_turn.turn_id).await.unwrap();
-            close_turn_targets(&root, &root, "fixture", &fixture_turn.turn_id).await.unwrap();
+            history.finalize_turn("fixture", &fixture_turn.turn_id, 3, "completed").unwrap();
+            let (_next_turn, _) = history.ensure_turn("fixture", Some("next"), Some(b"Browser continuation"), 4, None).unwrap();
             let remaining = cdp(&mut first_socket, 19, "Target.getTargets", serde_json::json!({})).await;
             let ids: std::collections::HashSet<_> = remaining["targetInfos"].as_array().unwrap().iter()
                 .filter_map(|target| target["targetId"].as_str()).collect();
-            assert!(owned_before.iter().all(|target| !ids.contains(target.as_str())), "Turn leaked a Chrome target: {remaining}");
-            assert!(ids.contains(tab_id.as_str()), "previous Turn's tab was closed");
+            assert!(owned_before.iter().all(|target| ids.contains(target.as_str())), "Turn completion closed a Developer-owned target: {remaining}");
+            assert!(ids.contains(tab_id.as_str()), "prior Turn tab was closed");
             assert!(ids.contains(user_id), "user-owned tab was closed");
-            assert_eq!(owned_targets("fixture").await.unwrap(), [tab_id.clone()].into(), "Turn cleanup left an owned popup behind");
+            let owned_after_turn = owned_targets("fixture").await.unwrap();
+            assert!(owned_before.iter().all(|target| owned_after_turn.contains(target)), "Turn completion removed Work Session ownership");
+            assert!(owned_after_turn.contains(&tab_id), "prior Turn tab lost Work Session ownership");
             let previews = crate::preview::list(&root, None, &tokio_util::sync::CancellationToken::new()).await.unwrap();
             let tab_url = format!("{origin}/new-tab");
             let preview = previews["previews"].as_array().unwrap().iter()
@@ -988,6 +952,10 @@ mod tests {
             crate::preview::close_browser_tab(&root, &preview_id, &tokio_util::sync::CancellationToken::new()).await.unwrap();
             let remaining = cdp(&mut first_socket, 20, "Target.getTargets", serde_json::json!({})).await;
             assert!(remaining["targetInfos"].as_array().unwrap().iter().all(|target| target["targetId"] != tab_id));
+            assert!(remaining["targetInfos"].as_array().unwrap().iter().any(|target| target["targetId"] == user_id));
+            let owned_after_close = owned_targets("fixture").await.unwrap();
+            assert!(!owned_after_close.contains(&tab_id));
+            assert!(owned_before.iter().all(|target| owned_after_close.contains(target)), "explicit Close Tab closed another Work Session target");
             let previews = crate::preview::list(&root, None, &tokio_util::sync::CancellationToken::new()).await.unwrap();
             assert!(previews["previews"].as_array().unwrap().iter().all(|preview| preview["id"] != preview_id && preview["local_url"] != tab_url));
             stage.set("cookie persistence write/first Chrome shutdown");
@@ -1009,27 +977,16 @@ mod tests {
             stage.set("persistent cookie verification/final Chrome shutdown");
             let cookies = cdp(&mut second_socket, 3, "Storage.getCookies", serde_json::json!({})).await;
             assert!(cookies["cookies"].as_array().unwrap().iter().any(|cookie| cookie["name"] == "developer_profile_fixture" && cookie["value"] == "retained"));
-            // Stopped Runner ownership: reclaim abandoned active pages, preserve genuine owner waits.
-            let orphan = cdp(&mut second_socket, 40, "Target.createTarget", serde_json::json!({"url":"about:blank"})).await;
-            let orphan = orphan["targetId"].as_str().unwrap();
-            claim(orphan, "fixture", &fixture_turn.turn_id, &root, Some("fixture")).await.unwrap();
-            let no_leases = std::collections::HashSet::new();
-            reconcile_ended_targets(&root, Some(&no_leases)).await.unwrap();
-            let targets = cdp(&mut second_socket, 41, "Target.getTargets", serde_json::json!({})).await;
-            assert!(!targets["targetInfos"].as_array().unwrap().iter().any(|target| target["targetId"] == orphan));
-            history.append_review_with_owner_input_requests("fixture", crate::repository_history::AutoLogItemWrite {
-                item_id:"review:waiting",turn_id:&fixture_turn.turn_id,occurred_at:3,kind:"review",tool:None,
-                summary:"Need owner input",status:Some("success"),request_preview:None,result_preview:None,detail:None,
-            }, &["Confirm the fixture"]).unwrap();
-            let waiting = cdp(&mut second_socket, 42, "Target.createTarget", serde_json::json!({"url":"about:blank"})).await;
-            let waiting = waiting["targetId"].as_str().unwrap();
-            claim(waiting, "fixture", &fixture_turn.turn_id, &root, Some("fixture")).await.unwrap();
-            reconcile_ended_targets(&root, Some(&no_leases)).await.unwrap();
-            let targets = cdp(&mut second_socket, 43, "Target.getTargets", serde_json::json!({})).await;
-            assert!(targets["targetInfos"].as_array().unwrap().iter().any(|target| target["targetId"] == waiting));
-            second_socket.send(tokio_tungstenite::tungstenite::Message::Text("{\"id\":4,\"method\":\"Browser.close\"}".into())).await.unwrap();
-            let mut browser = state().lock().await.take().unwrap();
-            browser.child.as_mut().unwrap().wait().await.unwrap();
+            stage.set("explicit last-owned-tab release");
+            assert!(owned_targets("fixture").await.unwrap().is_empty(),
+                "full Chrome restart must retire ownership for targets that no longer exist");
+            let release = cdp(&mut second_socket, 40, "Target.createTarget", serde_json::json!({"url":"about:blank#explicit-release"})).await;
+            let release = release["targetId"].as_str().unwrap().to_owned();
+            claim(&release, "fixture", &root, Some("fixture")).await.unwrap();
+            assert_eq!(owned_targets("fixture").await.unwrap(), [release.clone()].into());
+            close_owned_target(&root, &release).await.unwrap();
+            assert!(state().lock().await.is_none(),
+                "explicit close of the final Developer-owned tab must release the local browser owner");
         }).await;
         server.abort();
         if let Err(error) = outcome {

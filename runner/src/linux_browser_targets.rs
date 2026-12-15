@@ -36,7 +36,6 @@ pub(crate) fn environment() -> Result<Vec<(String, String)>> {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PageOwner {
     pub session: String,
-    pub turn_id: String,
     pub repository: PathBuf,
     pub project: Option<String>,
 }
@@ -128,11 +127,6 @@ impl Pages {
     }
     pub(crate) fn owned(&self, session: &str) -> HashSet<String> {
         self.owners.iter().filter(|(_, owner)| owner.session == session)
-            .map(|(id, _)| id.clone()).collect()
-    }
-    pub(crate) fn owned_by_turn(&self, repository: &Path, session: &str, turn_id: &str) -> Vec<String> {
-        self.owners.iter().filter(|(id, owner)| self.targets.contains_key(*id)
-            && owner.repository == repository && owner.session == session && owner.turn_id == turn_id)
             .map(|(id, _)| id.clone()).collect()
     }
     pub(crate) fn inventory(&self) -> Vec<OwnedPage> {
@@ -238,16 +232,6 @@ impl Observer {
                                         }
                                     } else {
                                         pages.lock().expect("Browser pages").event(&value)?;
-                                        if value["method"] == "Target.targetCreated"
-                                            && value["params"]["targetInfo"]["targetId"].as_str()
-                                                .is_some_and(|id| pages.lock().expect("Browser pages").is_owned(id)) {
-                                            let config = observer_config.clone();
-                                            tokio::spawn(async move {
-                                                if let Err(error) = super::linux_browser::reconcile_ended_targets(&config, None).await {
-                                                    eprintln!("BROWSER_TURN_CLEANUP_FAILED: {error:#}");
-                                                }
-                                            });
-                                        }
                                         if matches!(value["method"].as_str(), Some("Target.targetCreated" | "Target.targetInfoChanged" | "Target.targetDestroyed")) { CHANGED.notify_one(); notify.notify_waiters(); }
                                     }
                                 }
@@ -356,24 +340,35 @@ pub(super) fn validate(metrics: &Value) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn linux_browser_turn_ownership_keeps_prior_and_unrelated_pages() {
+    fn linux_browser_work_session_ownership_keeps_prior_turn_pages() {
         let mut pages = Pages::default();
         let info = |id: &str, opener: &str| json!({"targetId":id,"type":"page","openerId":opener});
-        let owner = |turn: &str| PageOwner { session:"same-session".into(), turn_id:turn.into(),
+        let owner = || PageOwner { session:"same-session".into(),
             repository:PathBuf::from("/repository"), project:None };
         pages.replace(&[info("user", ""), info("prior", ""), info("parent", "")]);
-        pages.claim("prior", owner("previous-turn")).unwrap();
-        pages.claim("parent", owner("current-turn")).unwrap();
+        pages.claim("prior", owner()).unwrap();
+        pages.claim("parent", owner()).unwrap();
         pages.update(info("nested", "popup"));
         pages.update(info("popup", "parent"));
-        let owned: HashSet<_> = pages.owned_by_turn(Path::new("/repository"), "same-session", "current-turn").into_iter().collect();
-        assert_eq!(owned, ["parent", "popup", "nested"].map(str::to_owned).into());
-        assert!(pages.owned_by_turn(Path::new("/other"), "same-session", "current-turn").is_empty());
-        assert!(pages.owned_by_turn(Path::new("/repository"), "other-session", "current-turn").is_empty());
-        for id in owned { pages.event(&json!({"method":"Target.targetDestroyed","params":{"targetId":id}})); }
-        assert!(pages.owned_by_turn(Path::new("/repository"), "same-session", "current-turn").is_empty());
-        assert_eq!(pages.owned_by_turn(Path::new("/repository"), "same-session", "previous-turn"), vec!["prior"]);
+        assert_eq!(pages.owned("same-session"),
+            ["prior", "parent", "popup", "nested"].map(str::to_owned).into());
+        assert!(pages.owned("other-session").is_empty());
+        for id in ["parent", "popup", "nested"] {
+            pages.event(&json!({"method":"Target.targetDestroyed","params":{"targetId":id}})).unwrap();
+        }
+        assert_eq!(pages.owned("same-session"), ["prior"].map(str::to_owned).into());
         assert!(pages.targets.contains_key("user"));
+    }
+
+    #[test]
+    fn linux_browser_legacy_owner_turn_id_is_read_only_migration_data() {
+        let owner: PageOwner = serde_json::from_value(json!({
+            "session":"work", "turn_id":"legacy-turn", "repository":"/repo/a", "project":"A"
+        })).unwrap();
+        assert_eq!(owner.session, "work");
+        assert_eq!(owner.repository, PathBuf::from("/repo/a"));
+        assert_eq!(owner.project.as_deref(), Some("A"));
+        assert!(serde_json::to_value(owner).unwrap().get("turn_id").is_none());
     }
 
     #[test]
@@ -382,7 +377,7 @@ mod tests {
         let info = |id: &str, opener: &str| json!({"targetId":id,"type":"page","openerId":opener,"url":"http://localhost/same"});
         pages.replace(&[info("user", ""), info("other", ""), info("root", "")]);
         let owner = |session: &str, repository: &str, project: &str| PageOwner {
-            session: session.into(), turn_id: "turn".into(), repository: PathBuf::from(repository), project: Some(project.into()),
+            session: session.into(), repository: PathBuf::from(repository), project: Some(project.into()),
         };
         pages.claim("root", owner("work", "/repo/a", "A")).unwrap();
         pages.claim("other", owner("another", "/repo/b", "B")).unwrap();

@@ -2315,9 +2315,6 @@ async fn open_repository(
                 if history.turn(&session.id, &turn_id)?.is_some_and(|turn| turn.status == "active") {
                     history.finalize_turn_with_state(&session.id, &turn_id, crate::activity::now(), "interrupted",
                         Some(&json!({"outcome":"interrupted","summary":"Branch handed over on explicit owner request","reason":"owner_requested_branch_takeover"})))?;
-                    #[cfg(target_os = "linux")]
-                    if let Err(error) = crate::linux_browser::close_turn_targets(&runner.config_dir,
-                        &previous.canonical_repository, &session.id, &turn_id).await { eprintln!("{error:#}"); }
                 }
             }
             session.changed.notify_waiters();
@@ -4572,14 +4569,6 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
             ));
         }
         Ok(None) => {
-            #[cfg(target_os = "linux")]
-            if let Err(error) = crate::linux_browser::close_turn_targets(
-                &runner.config_dir, &lease.canonical_repository, &session.id, &turn_id,
-            ).await {
-                // Cleanup is best-effort; retain failures for diagnosis without
-                // preventing semantic termination or skipping other owned tabs.
-                eprintln!("{error:#}");
-            }
             if !release_only {
                 crate::push::publish(
                     runner,
