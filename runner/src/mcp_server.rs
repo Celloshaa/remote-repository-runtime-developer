@@ -17,6 +17,7 @@ use crate::server::Runner;
 // window or a client invalidation/version-partition contract.
 const TOOLS_LIST_TTL_MS: u64 = 0;
 const RUN_OBSERVATION_GUIDANCE: &str = "Run observation: if this gate is materially slower than comparable runs, or remains on the same step across one meaningful observation with no evidence of progress, diagnose now: active step -> logs -> process/fixture -> cache -> nearest comparable successful run. Do not repeatedly poll unchanged status, and do not impose an arbitrary runtime limit to control waiting or mask unexplained slowness.";
+const TERMINAL_CONTINUATION_GUIDANCE: &str = "Terminal external work is resolved. Continue or finalize the current critical path immediately in this same Turn using this result; do not wait for another owner message, timer, scheduled tick, or polling call. If the result failed, diagnose and take the next valid action now. Ask the owner only when genuinely blocked on owner input.";
 
 #[derive(Clone)]
 pub struct DeveloperServer {
@@ -108,12 +109,103 @@ impl DeveloperServer {
             || tool.contains("actions_job")
     }
 
+    fn result_matches(
+        result: Option<&CallToolResult>,
+        predicate: fn(&serde_json::Value) -> bool,
+    ) -> bool {
+        let Some(result) = result else {
+            return false;
+        };
+        if result
+            .structured_content
+            .as_ref()
+            .is_some_and(predicate)
+        {
+            return true;
+        }
+        result.content.iter().any(|block| {
+            let encoded = serde_json::to_value(block).unwrap_or(serde_json::Value::Null);
+            encoded
+                .get("text")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+                .is_some_and(|value| predicate(&value))
+        })
+    }
+
+    fn github_run_observation_value(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::Object(object) => {
+                let status = object.get("status").and_then(serde_json::Value::as_str);
+                let here = object.contains_key("conclusion")
+                    && status.is_some_and(|status| {
+                        matches!(
+                            status,
+                            "queued"
+                                | "in_progress"
+                                | "completed"
+                                | "waiting"
+                                | "pending"
+                                | "requested"
+                        )
+                    });
+                here || object.values().any(Self::github_run_observation_value)
+            }
+            serde_json::Value::Array(values) => {
+                values.iter().any(Self::github_run_observation_value)
+            }
+            _ => false,
+        }
+    }
+
+    fn github_terminal_value(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::Object(object) => {
+                let here = object.get("status").and_then(serde_json::Value::as_str)
+                    == Some("completed")
+                    && object.contains_key("conclusion");
+                here || object.values().any(Self::github_terminal_value)
+            }
+            serde_json::Value::Array(values) => values.iter().any(Self::github_terminal_value),
+            _ => false,
+        }
+    }
+
+    fn managed_execution_terminal_value(value: &serde_json::Value) -> bool {
+        let Some(object) = value.as_object() else {
+            return false;
+        };
+        match object.get("state").and_then(serde_json::Value::as_str) {
+            Some("complete" | "failed" | "cancelled") => true,
+            Some("output") => object.get("done").and_then(serde_json::Value::as_bool) == Some(true),
+            _ => false,
+        }
+    }
+
+    fn run_observation(tool: &str, result: Option<&CallToolResult>) -> bool {
+        if Self::run_observation_tool(tool) {
+            return true;
+        }
+        tool.eq_ignore_ascii_case("github__actions_get")
+            && Self::result_matches(result, Self::github_run_observation_value)
+    }
+
+    fn terminal_observation(tool: &str, result: Option<&CallToolResult>) -> bool {
+        if tool.eq_ignore_ascii_case("manage_execution") {
+            return Self::result_matches(result, Self::managed_execution_terminal_value);
+        }
+        Self::run_observation(tool, result)
+            && Self::result_matches(result, Self::github_terminal_value)
+    }
+
     fn post_tool_review_text(
         runner_slug: &str,
         tool: &str,
         correlation: Option<&serde_json::Value>,
+        result: Option<&CallToolResult>,
     ) -> String {
-        let correlation = Self::post_tool_review_correlation(runner_slug, tool, correlation, None);
+        let correlation =
+            Self::post_tool_review_correlation(runner_slug, tool, correlation, result);
         let link = correlation
             .get("linked_event_id")
             .cloned()
@@ -122,13 +214,17 @@ impl DeveloperServer {
             .get("tool")
             .and_then(serde_json::Value::as_str)
             .unwrap_or(tool);
-        let run_guidance = if Self::run_observation_tool(observed_tool) {
+        let run_observation = Self::run_observation(observed_tool, result);
+        let terminal_observation = Self::terminal_observation(observed_tool, result);
+        let continuation_guidance = if terminal_observation {
+            format!(" {TERMINAL_CONTINUATION_GUIDANCE}")
+        } else if run_observation {
             format!(" {RUN_OBSERVATION_GUIDANCE}")
         } else {
             String::new()
         };
         format!(
-            "Post-tool review: next invoke/finalize/close must use review_of={link} and carry review, changed handoff_delta and next_action; no acknowledgement-only call.{run_guidance}"
+            "Post-tool review: next invoke/finalize/close must use review_of={link} and carry review, changed handoff_delta and next_action; no acknowledgement-only call.{continuation_guidance}"
         )
     }
 
@@ -144,11 +240,12 @@ impl DeveloperServer {
             .get("tool")
             .and_then(serde_json::Value::as_str)
             .unwrap_or(tool);
-        let run_observation = Self::run_observation_tool(observed_tool)
-            .then_some(RUN_OBSERVATION_GUIDANCE);
+        let run_observation = Self::run_observation(observed_tool, result);
+        let terminal_observation = Self::terminal_observation(observed_tool, result);
         serde_json::json!({
             "correlation": correlation,
-            "run_observation": run_observation,
+            "run_observation": run_observation.then_some(RUN_OBSERVATION_GUIDANCE),
+            "terminal_continuation": terminal_observation.then_some(TERMINAL_CONTINUATION_GUIDANCE),
             "questions": {
                 "finding": "What new finding, if any, does this result establish?",
                 "decision": "What decision, if any, follows from this result?",
@@ -182,19 +279,15 @@ impl DeveloperServer {
             });
         }
         let review = Self::post_tool_review_value(runner_slug, tool, correlation, Some(&result));
+        let review_text =
+            Self::post_tool_review_text(runner_slug, tool, correlation, Some(&result));
         let mut meta = result
             .meta
             .take()
             .unwrap_or_else(|| MetaObject(Default::default()));
         meta.0.insert("developer/postToolReview".into(), review);
         result.meta = Some(meta);
-        result
-            .content
-            .push(ContentBlock::text(Self::post_tool_review_text(
-                runner_slug,
-                tool,
-                correlation,
-            )));
+        result.content.push(ContentBlock::text(review_text));
         result
     }
 
@@ -562,6 +655,7 @@ mod tests {
             "runner-a",
             "invoke",
             Some(&execution),
+            None,
         );
         assert!(text.contains(RUN_OBSERVATION_GUIDANCE));
         let review = DeveloperServer::post_tool_review_value(
@@ -580,8 +674,80 @@ mod tests {
             "runner-a",
             "invoke",
             Some(&unrelated),
+            None,
         )
         .contains(RUN_OBSERVATION_GUIDANCE));
+    }
+
+    #[test]
+    fn terminal_continuation_guidance_is_terminal_only_and_handles_generic_actions_get() {
+        let actions = serde_json::json!({
+            "tool": "github__actions_get",
+            "linked_event_id": "request:actions"
+        });
+
+        let mut terminal = CallToolResult::structured(serde_json::json!({"unused":true}));
+        terminal.structured_content = None;
+        terminal.content = vec![ContentBlock::text(
+            r#"{"id":49557998516,"status":"completed","conclusion":"failure"}"#,
+        )];
+        let terminal_text = DeveloperServer::post_tool_review_text(
+            "runner-a",
+            "invoke",
+            Some(&actions),
+            Some(&terminal),
+        );
+        assert!(terminal_text.contains(TERMINAL_CONTINUATION_GUIDANCE));
+        assert!(!terminal_text.contains(RUN_OBSERVATION_GUIDANCE));
+        let terminal_review = DeveloperServer::post_tool_review_value(
+            "runner-a",
+            "invoke",
+            Some(&actions),
+            Some(&terminal),
+        );
+        assert_eq!(
+            terminal_review["terminal_continuation"],
+            TERMINAL_CONTINUATION_GUIDANCE
+        );
+        assert_eq!(terminal_review["run_observation"], RUN_OBSERVATION_GUIDANCE);
+
+        let mut running = CallToolResult::structured(serde_json::json!({"unused":true}));
+        running.structured_content = None;
+        running.content = vec![ContentBlock::text(
+            r#"{"id":49557998516,"status":"in_progress","conclusion":null}"#,
+        )];
+        let running_text = DeveloperServer::post_tool_review_text(
+            "runner-a",
+            "invoke",
+            Some(&actions),
+            Some(&running),
+        );
+        assert!(running_text.contains(RUN_OBSERVATION_GUIDANCE));
+        assert!(!running_text.contains(TERMINAL_CONTINUATION_GUIDANCE));
+        let running_review = DeveloperServer::post_tool_review_value(
+            "runner-a",
+            "invoke",
+            Some(&actions),
+            Some(&running),
+        );
+        assert!(running_review["terminal_continuation"].is_null());
+
+        let execution = serde_json::json!({
+            "tool": "manage_execution",
+            "linked_event_id": "request:execution"
+        });
+        let managed_terminal = CallToolResult::structured(serde_json::json!({
+            "state":"complete",
+            "classification":"managed_execution_success",
+            "job":{"job_id":"fixture","state":"completed"}
+        }));
+        assert!(DeveloperServer::post_tool_review_text(
+            "runner-a",
+            "invoke",
+            Some(&execution),
+            Some(&managed_terminal),
+        )
+        .contains(TERMINAL_CONTINUATION_GUIDANCE));
     }
     #[test]
     fn review_removes_only_exact_structured_json_duplicates() {
