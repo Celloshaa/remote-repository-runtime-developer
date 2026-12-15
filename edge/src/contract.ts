@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: b5f64ab9203a4b782dbe6c9c2617a12f4b18b580bf641a1e4d15b406b14d3528
+// sha256: dd48ea563eb69a4208c6de521cd6a602322fc8af1dcabdaced6e9965197ba07d
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "b5f64ab9203a4b782dbe6c9c2617a12f4b18b580bf641a1e4d15b406b14d3528";
+export const CONTRACT_SHA256 = "dd48ea563eb69a4208c6de521cd6a602322fc8af1dcabdaced6e9965197ba07d";
 export const RELEASE_VERSION = "2.5.30";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
@@ -148,7 +148,7 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "b5f64ab9203a4b782dbe6c9c2617a12f4b18b580bf641a1e4d15b406b14d3528",
+        "contract_sha256": "dd48ea563eb69a4208c6de521cd6a602322fc8af1dcabdaced6e9965197ba07d",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.30"
       }
@@ -2108,9 +2108,12 @@ export interface ManageSkillsOutputVariant1SkillsItemBlockedActionsItem {
 
 export type ManageSkillsOutputVariant1SkillsItemLifecycleClass = "system" | "core" | "imported";
 
-export type ManageSkillsOutputVariant1SkillsItemProvenanceKind = "release" | "declared";
+export type ManageSkillsOutputVariant1SkillsItemProvenanceFallback = "release";
+
+export type ManageSkillsOutputVariant1SkillsItemProvenanceKind = "release" | "declared" | "managed-system-override";
 
 export interface ManageSkillsOutputVariant1SkillsItemProvenance {
+  "fallback"?: ManageSkillsOutputVariant1SkillsItemProvenanceFallback;
   "kind": ManageSkillsOutputVariant1SkillsItemProvenanceKind;
   "package_sha256"?: string;
   "source_url"?: string;
@@ -2772,9 +2775,12 @@ export interface OwnerCapabilitiesResponseSkillsItemBlockedActionsItem {
 
 export type OwnerCapabilitiesResponseSkillsItemLifecycleClass = "system" | "core" | "imported";
 
-export type OwnerCapabilitiesResponseSkillsItemProvenanceKind = "release" | "declared";
+export type OwnerCapabilitiesResponseSkillsItemProvenanceFallback = "release";
+
+export type OwnerCapabilitiesResponseSkillsItemProvenanceKind = "release" | "declared" | "managed-system-override";
 
 export interface OwnerCapabilitiesResponseSkillsItemProvenance {
+  "fallback"?: OwnerCapabilitiesResponseSkillsItemProvenanceFallback;
   "kind": OwnerCapabilitiesResponseSkillsItemProvenanceKind;
   "package_sha256"?: string;
   "source_url"?: string;

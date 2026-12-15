@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: b5f64ab9203a4b782dbe6c9c2617a12f4b18b580bf641a1e4d15b406b14d3528
+// sha256: dd48ea563eb69a4208c6de521cd6a602322fc8af1dcabdaced6e9965197ba07d
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "b5f64ab9203a4b782dbe6c9c2617a12f4b18b580bf641a1e4d15b406b14d3528";
+    "dd48ea563eb69a4208c6de521cd6a602322fc8af1dcabdaced6e9965197ba07d";
 pub const RELEASE_VERSION: &str = "2.5.30";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
@@ -233,7 +233,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "b5f64ab9203a4b782dbe6c9c2617a12f4b18b580bf641a1e4d15b406b14d3528",
+        "contract_sha256": "dd48ea563eb69a4208c6de521cd6a602322fc8af1dcabdaced6e9965197ba07d",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.30"
       }
@@ -3924,10 +3924,17 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                       "provenance": {
                         "additionalProperties": false,
                         "properties": {
+                          "fallback": {
+                            "enum": [
+                              "release"
+                            ],
+                            "type": "string"
+                          },
                           "kind": {
                             "enum": [
                               "release",
-                              "declared"
+                              "declared",
+                              "managed-system-override"
                             ],
                             "type": "string"
                           },
@@ -11386,17 +11393,28 @@ pub enum ManageSkillsOutputVariant1SkillsItemLifecycleClass {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageSkillsOutputVariant1SkillsItemProvenanceFallback {
+    #[default]
+    #[serde(rename = "release")]
+    Release,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ManageSkillsOutputVariant1SkillsItemProvenanceKind {
     #[default]
     #[serde(rename = "release")]
     Release,
     #[serde(rename = "declared")]
     Declared,
+    #[serde(rename = "managed-system-override")]
+    ManagedSystemOverride,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ManageSkillsOutputVariant1SkillsItemProvenance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<ManageSkillsOutputVariant1SkillsItemProvenanceFallback>,
     pub kind: ManageSkillsOutputVariant1SkillsItemProvenanceKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package_sha256: Option<String>,
@@ -13608,17 +13626,28 @@ pub enum OwnerCapabilitiesResponseSkillsItemLifecycleClass {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum OwnerCapabilitiesResponseSkillsItemProvenanceFallback {
+    #[default]
+    #[serde(rename = "release")]
+    Release,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum OwnerCapabilitiesResponseSkillsItemProvenanceKind {
     #[default]
     #[serde(rename = "release")]
     Release,
     #[serde(rename = "declared")]
     Declared,
+    #[serde(rename = "managed-system-override")]
+    ManagedSystemOverride,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OwnerCapabilitiesResponseSkillsItemProvenance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<OwnerCapabilitiesResponseSkillsItemProvenanceFallback>,
     pub kind: OwnerCapabilitiesResponseSkillsItemProvenanceKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package_sha256: Option<String>,

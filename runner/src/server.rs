@@ -4678,6 +4678,29 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn managed_system_skill_override_provenance_matches_generated_contracts() {
+        let value = json!({
+            "kind":"managed-system-override",
+            "source_url":"https://example.test/efficient-continuous-delivery",
+            "version":"v1",
+            "package_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "fallback":"release"
+        });
+        let owner: crate::contract::OwnerCapabilitiesResponseSkillsItemProvenance =
+            serde_json::from_value(value.clone()).unwrap();
+        assert!(matches!(owner.kind,
+            crate::contract::OwnerCapabilitiesResponseSkillsItemProvenanceKind::ManagedSystemOverride));
+        assert!(matches!(owner.fallback,
+            Some(crate::contract::OwnerCapabilitiesResponseSkillsItemProvenanceFallback::Release)));
+        let managed: crate::contract::ManageSkillsOutputVariant1SkillsItemProvenance =
+            serde_json::from_value(value).unwrap();
+        assert!(matches!(managed.kind,
+            crate::contract::ManageSkillsOutputVariant1SkillsItemProvenanceKind::ManagedSystemOverride));
+        assert!(matches!(managed.fallback,
+            Some(crate::contract::ManageSkillsOutputVariant1SkillsItemProvenanceFallback::Release)));
+    }
+
     #[tokio::test]
     async fn global_provider_inventory_and_configuration_do_not_require_a_repository() {
         let root = std::env::temp_dir().join(format!(

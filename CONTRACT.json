@@ -714,10 +714,17 @@
                 "provenance": {
                   "additionalProperties": false,
                   "properties": {
+                    "fallback": {
+                      "enum": [
+                        "release"
+                      ],
+                      "type": "string"
+                    },
                     "kind": {
                       "enum": [
                         "release",
-                        "declared"
+                        "declared",
+                        "managed-system-override"
                       ],
                       "type": "string"
                     },
@@ -7224,10 +7231,17 @@
                     "provenance": {
                       "additionalProperties": false,
                       "properties": {
+                        "fallback": {
+                          "enum": [
+                            "release"
+                          ],
+                          "type": "string"
+                        },
                         "kind": {
                           "enum": [
                             "release",
-                            "declared"
+                            "declared",
+                            "managed-system-override"
                           ],
                           "type": "string"
                         },
