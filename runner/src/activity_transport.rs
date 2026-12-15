@@ -64,6 +64,7 @@ struct Target {
     config: PathBuf,
     repository: PathBuf,
     project: String,
+    session_context: Value,
     session: Arc<Session>,
 }
 #[derive(Deserialize)]
@@ -512,18 +513,20 @@ impl Capture {
             .clone()
     }
 
-    #[cfg(test)]
-    pub(crate) fn test_is_bound(&self) -> bool {
-        self.target().is_some()
-    }
     fn append(&self, target: &Target, boundary: Boundary) -> Result<()> {
         let root = super::root(&target.config, &target.repository)?;
         super::private_directory(&target.config.join("activity"))?;
         super::private_directory(&root)?;
+        let header = Record::Session {
+            session_id: target.session.id.clone(),
+            started_at: target.session.started_at,
+            title: target.session.title.clone(),
+            context: Some(target.session_context.clone()),
+        };
         super::append(
             &super::file(&root, &target.session.id)?,
             &Record::Transport { boundary },
-            None,
+            Some(&header),
         )?;
         target.session.changed.notify_waiters();
         Ok(())
@@ -608,6 +611,7 @@ impl Capture {
             config: config.into(),
             repository: lease.canonical_repository.clone(),
             project: lease.project_name.clone(),
+            session_context: session_context(lease),
             session: Arc::clone(session),
         };
         {
@@ -671,14 +675,7 @@ impl Capture {
         }
     }
     pub(crate) fn serialized(&self, bytes: &[u8]) -> Option<String> {
-        let target = match self.target() {
-            Some(target) => target,
-            None => {
-                #[cfg(test)]
-                eprintln!("ACTIVITY_SERIALIZED_DIAGNOSTIC: capture target is not bound");
-                return None;
-            }
-        };
+        let target = self.target()?;
         let result = (|| {
             let payload = self.reference(&target, bytes, "exact_http", true)?;
             self.append(
@@ -700,9 +697,7 @@ impl Capture {
         self.serialized.store(true, Ordering::Release);
         match result {
             Ok(context) => Some(context),
-            Err(error) => {
-                #[cfg(test)]
-                eprintln!("ACTIVITY_SERIALIZED_DIAGNOSTIC: {error:#}");
+            Err(_) => {
                 target.session.state().degraded = true;
                 target.session.changed.notify_waiters();
                 None
@@ -887,6 +882,7 @@ mod tests_additional {
             config: config.to_owned(),
             repository: repository.to_owned(),
             project: "fixture".into(),
+            session_context: Value::Null,
             session: Arc::clone(session),
         }
     }
@@ -1164,6 +1160,7 @@ mod tests_obs1 {
             config: config.clone(),
             repository: repository.clone(),
             project: "fixture".into(),
+            session_context: Value::Null,
             session,
         };
         (config, repository, target)
