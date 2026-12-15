@@ -2740,9 +2740,10 @@ pub fn run_full_verification(root: &Path) -> Result<()> {
 /// A release completion gate for declared observations, not a semantic source analyzer.
 pub fn verify_delivery_policy(root: &Path) -> Result<()> {
     let mandatory_skill = read(root, "skills/efficient-continuous-delivery/SKILL.md")?;
-    if crate::engineering::bootstrap_instructions("", &mandatory_skill)
-        .trim()
-        .is_empty()
+    let bootstrap = crate::engineering::bootstrap_instructions("");
+    if bootstrap.trim().is_empty()
+        || !bootstrap.contains("efficient-continuous-delivery")
+        || !bootstrap.contains("No invalidation -> no rerun")
     {
         bail!("release-owned engineering bootstrap is incomplete");
     }
