@@ -705,6 +705,14 @@ pub(crate) fn bind(config: &Path, lease: &Lease, session: &Arc<Session>, enabled
         let _ = REQUEST.try_with(|capture| capture.bind(config, lease, session));
     }
 }
+
+
+#[cfg(test)]
+pub(crate) fn test_phases(config: &Path, repository: &Path, session: &str) -> Vec<Phase> {
+    let path = super::file(&super::root(config, repository).unwrap(), session).unwrap();
+    let (_, _, _, _, _, boundaries, _) = super::read(&path).unwrap();
+    boundaries.into_iter().map(|boundary| boundary.phase).collect()
+}
 pub(crate) fn record(phase: Phase, value: Option<&Value>, provider: Option<&str>) {
     let _ = REQUEST.try_with(|capture| capture.record(phase, value, provider));
 }

@@ -3432,6 +3432,16 @@ async fn invoke(
         ));
     }
 
+    let activity_enabled = crate::activity::load_settings(&runner.config_dir)
+        .map(|settings| settings.enabled)
+        .unwrap_or(false);
+    crate::activity::transport::bind(&runner.config_dir, &lease, &session, activity_enabled);
+    crate::activity::transport::record(
+        crate::activity::transport::Phase::RunnerDispatch,
+        None,
+        None,
+    );
+
     let linked_event_id = invocation_linked_event_id(&session, &input);
     let review = match validate_review(
         runner,
@@ -4739,7 +4749,7 @@ for line in sys.stdin:
         let session = opened["work_session"].as_str().unwrap();
         let lease = runner.leases.get(token).unwrap();
         let mut last_link = None;
-        for tool in ["discover_tools", "octofs__view", "get_preview"] {
+        for tool in ["discover_tools", "octofs__batch_edit", "get_preview"] {
             let mut args = json!({"lease":token,"turn_id":turn,"work_session":session,
                 "tool":tool,"arguments":{},"handoff_delta":{},"next_action":"Continue workspace acceptance"});
             if let Some(link) = last_link.as_ref() {
@@ -4748,10 +4758,31 @@ for line in sys.stdin:
                     "verification":"Previous result checked", "blocker":"", "continuation":"",
                     "handoff_update":"unchanged", "turn_finalization":"continue", "runner_memory":"none"});
             }
-            let result = outcome_value(dispatch_native(&runner, &call(INVOKE,args),Some("fixture"),false,
-                &CancellationToken::new()).await.unwrap());
+            let request_body = serde_json::to_vec(&json!({
+                "jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":INVOKE,"arguments":args.clone()}
+            })).unwrap();
+            let capture = Arc::new(crate::activity::transport::Capture::new(
+                request_body.into(), &hyper::HeaderMap::new()));
+            let result = crate::activity::transport::REQUEST.scope(Arc::clone(&capture), async {
+                outcome_value(dispatch_native(&runner, &call(INVOKE,args),Some("fixture"),false,
+                    &CancellationToken::new()).await.unwrap())
+            }).await;
+            assert!(capture.serialized(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}").is_some());
             assert_ne!(result["isError"],true,"{result}");
             last_link = repository_history(&runner,&lease).unwrap().latest_log_item_id(turn).unwrap();
+        }
+        let phases = crate::activity::transport::test_phases(
+            &runner.config_dir, &lease.canonical_repository, session);
+        for expected in [
+            crate::activity::transport::Phase::RunnerReceived,
+            crate::activity::transport::Phase::RunnerDispatch,
+            crate::activity::transport::Phase::ProviderRunning,
+            crate::activity::transport::Phase::ProviderCompleted,
+            crate::activity::transport::Phase::ResponseSerialized,
+        ] {
+            assert!(phases.iter().any(|phase| std::mem::discriminant(phase) == std::mem::discriminant(&expected)),
+                "missing Activity transport phase: {expected:?}");
         }
         let mut resumed = input;
         resumed["workspace"] = opened["workspace"].clone();
