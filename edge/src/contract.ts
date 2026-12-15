@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: e24a1a2edde017d2e0668c57a048eeee8e31169cacd289abe835a350235b16b5
+// sha256: f0dbad9066ae7f8af39114f9779676423e74abea1bdd8c3042873734c053f5b4
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,16 +8,16 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "e24a1a2edde017d2e0668c57a048eeee8e31169cacd289abe835a350235b16b5";
-export const RELEASE_VERSION = "2.5.25";
+export const CONTRACT_SHA256 = "f0dbad9066ae7f8af39114f9779676423e74abea1bdd8c3042873734c053f5b4";
+export const RELEASE_VERSION = "2.5.26";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
 export const CONTRACT_HEADER = 'X-Developer-Contract-Sha256';
 export const GITNEXUS_ACCEPTANCE_RELEASE = "1.6.12";
-export const NODE_BUILD_VERSION = "24.18.1";
+export const NODE_BUILD_VERSION = "26.15.0";
 export const SERVER_NAME = "repository-runtime";
 export const SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo";
-export const SERVER_INFO = {"name":"repository-runtime","version":"2.5.25"} as const;
+export const SERVER_INFO = {"name":"repository-runtime","version":"2.5.26"} as const;
 export const REQUEST_META_KEYS = ["io.modelcontextprotocol/protocolVersion","io.modelcontextprotocol/clientCapabilities"] as const;
 export const SLUG_PATTERN = "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$";
 export const RESULT_TYPE_COMPLETE = "complete";
@@ -76,8 +76,8 @@ export const DEVELOPER_CAPABILITY_TAXONOMY = [
     "title": "Browser"
   },
   {
-    "access": "Open a repository/workspace, then invoke manage_execution only for Runner-local durable work. If repository verification/build/package/release has a valid GitHub Actions path, use that hosted workflow through GitHub MCP instead; do not route hosted delivery through manage_execution.",
-    "description": "One durable asynchronous lifecycle for Runner-local host processes and internally adapted child MCP Tasks. It does not replace GitHub Actions/GitHub MCP for hosted repository verification, build, packaging, release, run/job/log, or artifact operations.",
+    "access": "Open a repository/workspace, then use manage_execution only when a real running process/backend is required. Never invent a timeout; omit timeout_secs for keep-running/until-stopped intent. Before starting another ongoing app server, reuse the existing running job when possible; if replacing it, stop the old canonical job first. Do not keep a Turn open solely to preserve the job or URL. Hosted verification/build/package/release still belongs to GitHub Actions when available.",
+    "description": "Interactive app with a backend -> Managed Execution. One durable asynchronous lifecycle owns Runner-local processes and internally adapted child MCP Tasks. Managed jobs are independent of Turn lifetime and should be reused across Turns when they are the same ongoing owner application. Static file/document/site -> Artifact. Temporary visual inspection -> Preview.",
     "id": "execution",
     "title": "Execution"
   },
@@ -124,14 +124,14 @@ export const DEVELOPER_CAPABILITY_TAXONOMY = [
     "title": "Integrations & MCP"
   },
   {
-    "access": "After open_repository, use the top-level query_history tool directly with scope=repository and view=artifacts for lazy registered-artifact history; no discover_tools step is required. Prefer local_path/local_url on the current Runner and use online_url only for remote access.",
-    "description": "Repository semantic history and registered Artifacts stay in the existing repository-history authority. open_repository includes the latest bounded repository Artifact page; query_history pages older registrations without loading Prompt/Log bodies or creating new registrations.",
+    "access": "After open_repository, use query_history(scope=repository, view=artifacts) for older registered Artifacts. Registered Artifact URLs are already Developer-hosted: prefer local_path/local_url locally and use online_url directly for remote owner access. Do not create Preview or managed HTTP hosting merely to turn an existing static Artifact into a link.",
+    "description": "Static file/document/site -> Artifact. Artifacts are Developer's canonical way to retain, retrieve and share static user-facing files such as HTML, PDF, images, documents, reports and exports. Registered Artifacts may expose local_url and online_url; use online_url directly for remote owner access. Do not start a server, managed execution, Preview, reverse proxy, tunnel or external host solely to share static content. open_repository includes the latest bounded Artifact page and query_history pages older registrations.",
     "id": "repository-history-artifacts",
     "title": "Repository History & Artifacts"
   },
   {
     "access": "Use manage_artifacts/manage_credentials/manage_components/onboarding/get_logs as dedicated owner controls.",
-    "description": "Owner-scoped portable artifacts, credentials, components, onboarding and Runner observability remain dedicated top-level controls rather than project or task state.",
+    "description": "Owner operations include the canonical static-sharing path: static file/document/site -> manage_artifacts -> Artifact local_url/online_url. Credentials, components, onboarding and Runner observability remain dedicated controls. Interactive backends use Managed Execution; temporary inspection uses Preview.",
     "id": "owner-operations",
     "title": "Owner Operations"
   }
@@ -140,7 +140,7 @@ export const SERVER_DISCOVER_RESULT = {
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "2.5.25"
+      "version": "2.5.26"
     }
   },
   "cacheScope": "private",
@@ -148,14 +148,14 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "e24a1a2edde017d2e0668c57a048eeee8e31169cacd289abe835a350235b16b5",
+        "contract_sha256": "f0dbad9066ae7f8af39114f9779676423e74abea1bdd8c3042873734c053f5b4",
         "mcp_revision": "2026-07-28",
-        "release_version": "2.5.25"
+        "release_version": "2.5.26"
       }
     },
     "tools": {}
   },
-  "instructions": "An active Developer Turn is a continuous working session. MUST use review.owner_input_requests for all owner questions/approvals. Owner replies continue the same Turn. Continue independent work while waiting. Do not send a final answer or finalize merely to request input. Pending requests preserve Turn/resources without a deadline. Developer is local-first. Use discover_tools; search runner_memory. Use exact user_prompt/interaction_id/turn_id. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files: register it with manage_artifacts before Turn finalization using exact live lease/work_session/turn_id; not source/tests/config/cache/temp. Outputs: local_url/online_url; get_preview(path) only for interactive HTML. Finalize/close never publish Git. Review Handoff and Onboarding every Turn; read fully per new conversation. Turn jobs stop on completion; deploy services separately. GitHub repo create/onboard: manage_projects create. GitHub services: GitHub MCP, not Browser; gh not required.",
+  "instructions": "An active Developer Turn is a continuous working session. MUST use review.owner_input_requests for all owner questions/approvals. Owner replies continue the same Turn. Continue independent work while waiting. Do not send a final answer or finalize merely to request input. Pending requests preserve Turn/resources without a deadline. Developer is local-first. Use discover_tools; search runner_memory. Use exact user_prompt/interaction_id/turn_id. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files: register it with manage_artifacts before Turn finalization using exact live lease/work_session/turn_id; not source/tests/config/cache/temp. Outputs: local_url/online_url; get_preview(path) only for interactive HTML. Finalize/close never publish Git. Review Handoff and Onboarding every Turn; read fully per new conversation. Do not keep a Developer Turn open solely to preserve an Artifact, managed execution or public URL. Artifacts and durable managed jobs have lifetimes independent of the Turn; managed jobs continue until explicitly stopped, explicitly timed out, intentionally replaced, or naturally terminal. GitHub repo create/onboard: manage_projects create. GitHub services: GitHub MCP, not Browser; gh not required.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -3059,7 +3059,7 @@ export interface OwnerCapabilityMutationResponse {
 
 export type VersionResponseMcpRevision = "2026-07-28";
 
-export type VersionResponseReleaseVersion = "2.5.25";
+export type VersionResponseReleaseVersion = "2.5.26";
 
 export interface VersionResponse {
   "contract_sha256": string;

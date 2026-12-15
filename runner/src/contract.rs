@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: e24a1a2edde017d2e0668c57a048eeee8e31169cacd289abe835a350235b16b5
+// sha256: f0dbad9066ae7f8af39114f9779676423e74abea1bdd8c3042873734c053f5b4
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,12 +52,12 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "e24a1a2edde017d2e0668c57a048eeee8e31169cacd289abe835a350235b16b5";
-pub const RELEASE_VERSION: &str = "2.5.25";
+    "f0dbad9066ae7f8af39114f9779676423e74abea1bdd8c3042873734c053f5b4";
+pub const RELEASE_VERSION: &str = "2.5.26";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
-pub const NODE_BUILD_VERSION: &str = "24.18.1";
+pub const NODE_BUILD_VERSION: &str = "26.15.0";
 pub const RUST_BUILD_VERSION: &str = "1.96.1";
 pub const SERVER_NAME: &str = "repository-runtime";
 pub const SERVER_INFO_META_KEY: &str = "io.modelcontextprotocol/serverInfo";
@@ -225,7 +225,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "2.5.25"
+      "version": "2.5.26"
     }
   },
   "cacheScope": "private",
@@ -233,9 +233,9 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "e24a1a2edde017d2e0668c57a048eeee8e31169cacd289abe835a350235b16b5",
+        "contract_sha256": "f0dbad9066ae7f8af39114f9779676423e74abea1bdd8c3042873734c053f5b4",
         "mcp_revision": "2026-07-28",
-        "release_version": "2.5.25"
+        "release_version": "2.5.26"
       }
     },
     "tools": {}
@@ -14644,8 +14644,8 @@ pub enum VersionResponseMcpRevision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VersionResponseReleaseVersion {
     #[default]
-    #[serde(rename = "2.5.25")]
-    V2525,
+    #[serde(rename = "2.5.26")]
+    V2526,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
