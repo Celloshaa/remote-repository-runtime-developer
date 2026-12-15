@@ -511,6 +511,11 @@ impl Capture {
             .unwrap_or_else(|poison| poison.into_inner())
             .clone()
     }
+
+    #[cfg(test)]
+    pub(crate) fn test_is_bound(&self) -> bool {
+        self.target().is_some()
+    }
     fn append(&self, target: &Target, boundary: Boundary) -> Result<()> {
         let root = super::root(&target.config, &target.repository)?;
         super::private_directory(&target.config.join("activity"))?;
@@ -666,7 +671,14 @@ impl Capture {
         }
     }
     pub(crate) fn serialized(&self, bytes: &[u8]) -> Option<String> {
-        let target = self.target()?;
+        let target = match self.target() {
+            Some(target) => target,
+            None => {
+                #[cfg(test)]
+                eprintln!("ACTIVITY_SERIALIZED_DIAGNOSTIC: capture target is not bound");
+                return None;
+            }
+        };
         let result = (|| {
             let payload = self.reference(&target, bytes, "exact_http", true)?;
             self.append(
@@ -688,7 +700,9 @@ impl Capture {
         self.serialized.store(true, Ordering::Release);
         match result {
             Ok(context) => Some(context),
-            Err(_) => {
+            Err(error) => {
+                #[cfg(test)]
+                eprintln!("ACTIVITY_SERIALIZED_DIAGNOSTIC: {error:#}");
                 target.session.state().degraded = true;
                 target.session.changed.notify_waiters();
                 None

@@ -4731,6 +4731,7 @@ for line in sys.stdin:
                 "tools":["view","text_editor","batch_edit","extract_lines"]}}
         })).unwrap()).unwrap();
         let runner = Runner::load(root.clone()).unwrap();
+        assert!(crate::activity::load_settings(&runner.config_dir).unwrap().enabled);
         let call = |name: &str, arguments: Value| ToolCall {
             name:name.into(), arguments:arguments.as_object().unwrap().clone(),
         };
@@ -4768,6 +4769,7 @@ for line in sys.stdin:
                 outcome_value(dispatch_native(&runner, &call(INVOKE,args),Some("fixture"),false,
                     &CancellationToken::new()).await.unwrap())
             }).await;
+            assert!(capture.test_is_bound(), "Activity Capture was not bound during INVOKE");
             assert!(capture.serialized(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}").is_some());
             assert_ne!(result["isError"],true,"{result}");
             last_link = repository_history(&runner,&lease).unwrap().latest_log_item_id(turn).unwrap();
