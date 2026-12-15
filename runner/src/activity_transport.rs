@@ -308,6 +308,10 @@ fn blob_directory(config: &Path, repository: &Path, session: &str) -> Result<Pat
 fn store(config: &Path, repository: &Path, session: &str, bytes: &[u8]) -> Result<String> {
     use std::io::Write;
     let directory = blob_directory(config, repository, session)?;
+    super::private_directory(&config.join("activity"))?;
+    if let Some(root) = directory.parent() {
+        super::private_directory(root)?;
+    }
     super::private_directory(&directory)?;
     let digest = super::hash(bytes);
     let path = directory.join(format!("{digest}.json"));
