@@ -457,7 +457,12 @@ def provision_root_access(release_root: Path) -> dict:
     return health
 
 
-def probe_active_release(release_root: Path, manifest: dict) -> dict:
+def probe_active_release(
+    release_root: Path,
+    manifest: dict,
+    *,
+    require_capabilities: bool = True,
+) -> dict:
     if run("systemctl", "is-active", "--quiet", UNIT, check=False).returncode != 0:
         fail("Developer service is not active after release activation")
     result = run(
@@ -480,16 +485,28 @@ def probe_active_release(release_root: Path, manifest: dict) -> dict:
     if not isinstance(slug, str) or not isinstance(listen, str):
         fail("Developer diagnose did not return the expected machine identity")
     opener = build_opener(ProxyHandler({}))
-    request = Request(f"http://{listen}/r/{slug}/capabilities", method="GET")
+    request = Request(f"http://{listen}/version", method="GET")
     with opener.open(request, timeout=10) as response:
-        capabilities = json.load(response)
-    if not isinstance(capabilities, dict):
-        fail("local model capability surface returned an invalid payload")
+        version = json.load(response)
+    if (
+        not isinstance(version, dict)
+        or version.get("build_sha256") != manifest["binary_sha256"]
+        or version.get("release_version") != manifest["version"]
+    ):
+        fail("live /version identity does not match the activated release")
+
+    if require_capabilities:
+        request = Request(f"http://{listen}/r/{slug}/capabilities", method="GET")
+        with opener.open(request, timeout=10) as response:
+            capabilities = json.load(response)
+        if not isinstance(capabilities, dict):
+            fail("local model capability surface returned an invalid payload")
     return {
         "slug": slug,
         "listen": listen,
-        "build_sha256": local["build_sha256"],
-        "capabilities_ready": True,
+        "build_sha256": version["build_sha256"],
+        "release_version": version["release_version"],
+        "capabilities_ready": require_capabilities,
     }
 
 
@@ -572,7 +589,7 @@ def rollback_after_acceptance(previous_sha: str, previous_worker_version_id: str
     configure_components(previous, previous_release)
     run("systemctl", "daemon-reload")
     run("systemctl", "start", UNIT)
-    live = probe_active_release(previous, previous_release)
+    live = probe_active_release(previous, previous_release, require_capabilities=False)
     return {
         "changed": True,
         "rolled_back_from_sha": current_release["source_commit"],
@@ -723,7 +740,7 @@ def rollback(
     restore_snapshot(ACTIVE_COMPONENT_RECEIPT, receipt_snapshot)
     run("systemctl", "daemon-reload")
     run("systemctl", "start", UNIT)
-    probe_active_release(previous, previous_release)
+    probe_active_release(previous, previous_release, require_capabilities=False)
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -903,8 +920,10 @@ def main() -> None:
             previous_version_id = online_stage["previous_version_id"]
 
         try:
-            # Refuse to update from an already unhealthy baseline: rollback depends on it.
-            probe_active_release(previous, previous_release)
+            # Rollback safety requires the exact previous release to be alive. Use the
+            # stable /version identity here so a capability-schema migration can repair
+            # a baseline whose richer capability surface is the thing being upgraded.
+            probe_active_release(previous, previous_release, require_capabilities=False)
 
             run("systemctl", "stop", UNIT)
             atomic_copy(destination / "developer@.service", UNIT_PATH, 0o644)

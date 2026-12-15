@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import importlib.util
+import io
+import json
 import os
 from pathlib import Path
 import stat
@@ -75,6 +77,85 @@ class BrowserDisplayTests(unittest.TestCase):
         with mock.patch.object(UPDATER.ctypes, "CDLL", side_effect=OSError("missing")), mock.patch.object(UPDATER.shutil, "which", return_value=None):
             with self.assertRaisesRegex(RuntimeError, "Install libatomic1"):
                 UPDATER.ensure_node_runtime_dependency()
+
+
+class ActiveReleaseProbeTests(unittest.TestCase):
+    BUILD = "a" * 64
+    MANIFEST = {"binary_sha256": BUILD, "version": "2.5.29"}
+    DIAGNOSTIC = {
+        "local": {"build_sha256": BUILD},
+        "slug": "developer",
+        "listen": "127.0.0.1:8765",
+    }
+
+    def run_results(self):
+        return [
+            mock.Mock(returncode=0, stdout=""),
+            mock.Mock(returncode=0, stdout=json.dumps(self.DIAGNOSTIC)),
+        ]
+
+    @staticmethod
+    def response(value):
+        return io.BytesIO(json.dumps(value).encode("utf-8"))
+
+    def test_baseline_probe_uses_version_identity_without_capabilities(self) -> None:
+        opener = mock.Mock()
+        opener.open.return_value = self.response({
+            "build_sha256": self.BUILD,
+            "release_version": "2.5.29",
+        })
+        with (
+            mock.patch.object(UPDATER, "run", side_effect=self.run_results()),
+            mock.patch.object(UPDATER, "build_opener", return_value=opener),
+        ):
+            health = UPDATER.probe_active_release(
+                Path("/release"), self.MANIFEST, require_capabilities=False
+            )
+
+        self.assertFalse(health["capabilities_ready"])
+        self.assertEqual(health["release_version"], "2.5.29")
+        self.assertEqual(opener.open.call_count, 1)
+        request = opener.open.call_args.args[0]
+        self.assertEqual(request.full_url, "http://127.0.0.1:8765/version")
+
+    def test_candidate_probe_requires_capabilities_after_version_identity(self) -> None:
+        opener = mock.Mock()
+        opener.open.side_effect = [
+            self.response({
+                "build_sha256": self.BUILD,
+                "release_version": "2.5.29",
+            }),
+            self.response({}),
+        ]
+        with (
+            mock.patch.object(UPDATER, "run", side_effect=self.run_results()),
+            mock.patch.object(UPDATER, "build_opener", return_value=opener),
+        ):
+            health = UPDATER.probe_active_release(Path("/release"), self.MANIFEST)
+
+        self.assertTrue(health["capabilities_ready"])
+        self.assertEqual(
+            [call.args[0].full_url for call in opener.open.call_args_list],
+            [
+                "http://127.0.0.1:8765/version",
+                "http://127.0.0.1:8765/r/developer/capabilities",
+            ],
+        )
+
+    def test_probe_rejects_mismatched_version_identity(self) -> None:
+        opener = mock.Mock()
+        opener.open.return_value = self.response({
+            "build_sha256": self.BUILD,
+            "release_version": "2.5.28",
+        })
+        with (
+            mock.patch.object(UPDATER, "run", side_effect=self.run_results()),
+            mock.patch.object(UPDATER, "build_opener", return_value=opener),
+            self.assertRaisesRegex(RuntimeError, "live /version identity does not match"),
+        ):
+            UPDATER.probe_active_release(
+                Path("/release"), self.MANIFEST, require_capabilities=False
+            )
 
 
 class DevelopmentActivationTests(unittest.TestCase):
@@ -396,13 +477,14 @@ class OnlineSurfaceTests(unittest.TestCase):
                 UPDATER,
                 "probe_active_release",
                 return_value={"build_sha256": "ok"},
-            ),
+            ) as probe,
         ):
             result = UPDATER.rollback_after_acceptance(previous_sha, "previous-worker")
 
         self.assertLess(events.index("hosted"), events.index("local-pointer"))
         configure.assert_called_once_with(previous, previous_release)
         sync_skill.assert_called_once_with(previous)
+        probe.assert_called_once_with(previous, previous_release, require_capabilities=False)
         self.assertEqual(result["source_sha"], previous_sha)
 
 if __name__ == "__main__":
