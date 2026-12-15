@@ -1010,11 +1010,8 @@ fn open_ephemeral_workspace_output(
         Err(failure) => return core_failure(failure),
     };
     let instructions = format!(
-        "{}\n\n{}.\n\nWorkspace: durable ephemeral {}. Lease capabilities: {}. Use invoke with the returned lease, turn_id and work_session to discover and run tools. Open a Turn for a new task using this workspace identity and exact user_prompt. Ask every owner question through review.owner_input_requests; owner replies continue this same Turn. Continue independent work while waiting, without polling or a deadline. Finalize only terminal work after owner input is resolved; close_repository releases the workspace lease.",
-        crate::engineering::bootstrap_instructions(
-            &lease.project_instructions,
-            &lease.runtime.skill_text("efficient-continuous-delivery")?,
-        ),
+        "{}\n\n{}. Workspace: durable ephemeral {}. Capabilities: {}. Need any capability, tool or Skill? Query `discover_tools` in natural language; Workers AI semantic ranking searches the current catalog with lexical fallback, and exact-name lookup returns the authoritative schema. Do not assume a capability is unavailable before querying. Use invoke with the returned lease, turn_id and work_session; latest linked_event_id is review_of. Ask owner only through review.owner_input_requests and keep the Turn open while waiting. Finalize terminal work, then close_repository.",
+        crate::engineering::bootstrap_instructions(&lease.project_instructions),
         lease.runtime.execution_instruction(),
         lease.workspace.id,
         lease.runtime.capability_summary()
@@ -2884,11 +2881,8 @@ fn open_repository_output(
     };
     history.record_turn_git_before(&session.id, &turn.turn_id, &git)?;
     let mut instructions = format!(
-        "{}\n\n{}\n\nLease capabilities: {}. Conversation: {}. Exact user_prompt is persisted; pass turn_id to invoke. Temporary ExecutionInProgress/RepositoryWorkBusy or a running managed job never starts a new user Turn: keep the current lease/work_session/turn_id/interaction_id, observe or wait for existing work, and retry the exact action; reopen only when the tool explicitly requires lease refresh, preserving the same exact user_prompt and interaction_id. Historical registered artifacts are directly available through the top-level query_history tool: use scope=repository, view=artifacts with cursor/artifact_limit; do not discover another artifact provider. Prefer each artifact's local_path/local_url on this Runner and use online_url only when remote access is actually required. Use query_history scope=repository for other paged headers or explicitly selected prompt/log/final_state evidence across chats. Continue each Turn's evidence with its Conversation/Turn IDs and cursor; read_log_item expands one row. Use the latest linked_event_id as review_of. If rejected for a stale anchor, retry the same action once using details.review_of. Persist Live Guidance replies in review.guidance_answers against the delivering event. Owner communication MUST use review.owner_input_requests in this Turn’s Live Guidance, for every question, clarification or approval. Never finalize, close or open another Turn merely to ask or wait. Continue independent work; otherwise wait for the owner without polling. Owner replies resume this same Turn. Canonical routes: review.owner_input_requests for owner input; manage_artifacts registers owner outputs and their local_url/online_url is the normal zero-process share path; use get_preview(path) only when the owner explicitly wants an interactive static HTML/site preview that needs inline or sibling assets; get_preview() is for current previews/managed localhost apps; Developer Browser is for Work Session tabs; GitHub MCP with Developer Vault is for GitHub and GitHub Actions hosted delivery; manage_execution is for durable Runner-local jobs; Shrimp is task state; Octofs is source files. Only when work is terminal and owner input is resolved, finalize_turn with truthful outcome/final_summary; close_repository releases the lease and classifies an unfinished Turn as interrupted. Neither operation deletes the Conversation.",
-        crate::engineering::bootstrap_instructions(
-            &project_instructions,
-            &lease.runtime.skill_text("efficient-continuous-delivery")?,
-        ),
+        "{}\n\n{}\n\nCapabilities: {}. Conversation: {}. Need any capability, tool or Skill? Query `discover_tools` in natural language; Workers AI semantic ranking searches the current catalog with lexical fallback, and exact-name lookup returns the authoritative schema. Do not assume a capability is unavailable before querying. Exact user_prompt is persisted; pass turn_id/work_session to invoke and reuse this lease/Turn across retries or running work. Latest linked_event_id is review_of. Ask owner only through review.owner_input_requests and keep the Turn open while waiting. Octofs owns repository files; Shrimp owns task state; manage_execution owns durable Runner jobs; GitHub MCP owns Actions/releases; query_history owns repository history/artifacts; manage_artifacts owns static outputs. Finalize terminal work, then close_repository.",
+        crate::engineering::bootstrap_instructions(&project_instructions),
         lease.runtime.execution_instruction(),
         lease.runtime.capability_summary(),
         session.id,

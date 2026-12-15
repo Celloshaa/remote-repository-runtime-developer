@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import fcntl
 import hashlib
 import json
@@ -43,16 +44,21 @@ def fail(message: str) -> None:
     raise RuntimeError(message)
 
 
-def ensure_browser_display_dependency() -> None:
-    """Provision only the minimal headful Chrome display stack before activation."""
-    if all(shutil.which(tool) for tool in ("Xvfb", "xvfb-run", "xauth")) and Path("/usr/lib/x86_64-linux-gnu/dri/swrast_dri.so").is_file():
+def ensure_node_runtime_dependency() -> None:
+    """Ensure the canonical bundled Node can load its required GCC atomic runtime."""
+    try:
+        ctypes.CDLL("libatomic.so.1")
         return
+    except OSError:
+        pass
     if not shutil.which("apt-get"):
-        fail("Install Xvfb, xvfb-run and xauth before activating Developer Browser")
+        fail("Install libatomic1 before activating Developer")
     run("apt-get", "update")
-    run("apt-get", "install", "-y", "--no-install-recommends", "xvfb", "xauth", "libgl1-mesa-dri", "libegl-mesa0", "libglx-mesa0")
-    if not all(shutil.which(tool) for tool in ("Xvfb", "xvfb-run", "xauth")):
-        fail("Developer Browser display dependencies are unavailable after provisioning")
+    run("apt-get", "install", "-y", "--no-install-recommends", "libatomic1")
+    try:
+        ctypes.CDLL("libatomic.so.1")
+    except OSError as error:
+        fail(f"Developer Node runtime dependency libatomic.so.1 is unavailable after provisioning: {error}")
 
 
 def digest(path: Path) -> str:
@@ -86,6 +92,24 @@ def atomic_copy(source: Path, target: Path, mode: int) -> None:
         os.replace(temporary, target)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def sync_delivery_skill(release_root: Path) -> None:
+    source = release_root / "skills" / "efficient-continuous-delivery"
+    target = STATE / "skills" / source.name
+    if not (source / "SKILL.md").is_file():
+        fail("verified release is missing the mandatory delivery Skill")
+    run("install", "-d", "-m", "0700", "-o", "developer", "-g", "developer", target.parent)
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".delivery-skill-") as directory:
+        directory = Path(directory)
+        staged = directory / source.name
+        shutil.copytree(source, staged, symlinks=True)
+        run("chown", "-R", "developer:developer", staged)
+        if target.exists() or target.is_symlink():
+            os.replace(target, directory / "previous")
+        os.replace(staged, target)
+    if not (target / "SKILL.md").is_file():
+        fail("mandatory delivery Skill synchronization is incomplete")
 
 
 def replace_pointer(target: Path) -> None:
@@ -544,6 +568,7 @@ def rollback_after_acceptance(previous_sha: str, previous_worker_version_id: str
     run("systemctl", "stop", UNIT, check=False)
     replace_pointer(previous)
     atomic_copy(previous / "developer@.service", UNIT_PATH, 0o644)
+    sync_delivery_skill(previous)
     configure_components(previous, previous_release)
     run("systemctl", "daemon-reload")
     run("systemctl", "start", UNIT)
@@ -693,6 +718,7 @@ def rollback(
     run("systemctl", "stop", UNIT, check=False)
     replace_pointer(previous)
     atomic_copy(previous / "developer@.service", UNIT_PATH, 0o644)
+    sync_delivery_skill(previous)
     restore_snapshot(RUNTIME_CONFIG, runtime_snapshot)
     restore_snapshot(ACTIVE_COMPONENT_RECEIPT, receipt_snapshot)
     run("systemctl", "daemon-reload")
@@ -865,7 +891,7 @@ def main() -> None:
             candidate_release, _ = stage_release_archive(
                 release_archive, destination, source_sha
             )
-        ensure_browser_display_dependency()
+        ensure_node_runtime_dependency()
         root_access = provision_root_access(destination)
 
         online_stage = None
@@ -883,6 +909,7 @@ def main() -> None:
             run("systemctl", "stop", UNIT)
             atomic_copy(destination / "developer@.service", UNIT_PATH, 0o644)
             replace_pointer(destination)
+            sync_delivery_skill(destination)
             configure_components(destination, candidate_release)
             run("systemctl", "daemon-reload")
             run("systemctl", "start", UNIT)

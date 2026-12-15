@@ -4,10 +4,12 @@ use serde_json::Value;
 
 const BOOTSTRAP: &str = "Developer engineering kernel: current user requirements, repository authorities, and verified provider/protocol evidence govern. For nontrivial changes, use evidence before mutation. Keep Shrimp as task-state authority. Preserve user work and credentials, keep unsupported constraints explicit, and run appropriate verification before completion.";
 
-const CONTINUITY: &str = "Repository continuity: on the first Turn of each new conversation, read the full current Handoff and Onboarding returned by open_repository before normal work. Review both each Turn through the existing handoff_delta; update changed facts and truthfully mark unchanged when no update is needed. Handoff continuity must explain the owner objective/constraints, actual source/runtime state, accepted and pending decisions, exact file/commit/run/artifact evidence, failures, remaining work and concrete resumption steps. Onboarding holds stable product/users/domain/glossary, architecture/context/interfaces/data/security, development/delivery/operations and history/decision references. Use arc42 coverage and Diataxis tutorial/how-to/reference/explanation organization where relevant, without duplicating whole source files or inventing facts. Semantic reviews explain what advanced against the task, why, evidence and next action. These documents are one repository history authority; never create a second competing copy or make document maintenance a prerequisite for terminalizing a Turn.";
+const CONTINUITY: &str = "Repository continuity: on the first Turn of a new conversation, read the returned Handoff and Onboarding before normal work. Keep Handoff as the single current-state continuation authority and Onboarding as stable product/architecture/operations knowledge; update only changed facts, preserve exact evidence, and never duplicate chronology into either document.";
 
-pub fn bootstrap_instructions(project: &str, mandatory_skill: &str) -> String {
-    [BOOTSTRAP, CONTINUITY, mandatory_skill.trim(), project.trim()]
+const DELIVERY: &str = "Delivery policy: `efficient-continuous-delivery` is mandatory for implementation, verification, build, deploy and release work and remains available as a lazy Skill. Core rule: No invalidation -> no rerun. Inspect once, make one coherent edit batch, run only invalidated hosted gates, freeze the exact SHA, build once, and deploy/release that same artifact.";
+
+pub fn bootstrap_instructions(project: &str) -> String {
+    [BOOTSTRAP, CONTINUITY, DELIVERY, project.trim()]
         .into_iter()
         .filter(|section| !section.is_empty())
         .collect::<Vec<_>>()
@@ -226,32 +228,21 @@ mod tests {
         assert!(verify(&value).is_err());
     }
     #[test]
-    fn delivery_guidance_bootstrap_hydrates_the_file_backed_stack_agnostic_sequence() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../skills/efficient-continuous-delivery/SKILL.md");
-        let skill = std::fs::read_to_string(path).unwrap();
-        let sequence = "inspect/edit -> cheap local sanitation -> smallest invalidated hosted gate -> failure-localized rerun -> finalize version -> freeze exact SHA -> complete reusable verification evidence -> one build -> deploy/promote same artifact -> one live acceptance -> release same accepted artifact";
+    fn delivery_guidance_bootstrap_is_compact_and_keeps_policy_authority_lazy() {
         for project in ["Rust service", "Python application", "JavaScript UI", "Repository with no declared stack"] {
-            let bootstrap = bootstrap_instructions(project, &skill);
+            let bootstrap = bootstrap_instructions(project);
             assert!(bootstrap.ends_with(project));
-            assert_eq!(bootstrap.matches(sequence).count(), 1);
-            assert_eq!(bootstrap.matches(skill.trim()).count(), 1);
-            assert!(bootstrap.contains("GitHub MCP"));
-            assert!(bootstrap.contains("single canonical target updater"));
-            assert!(bootstrap.contains("Shrimp"));
-            for evidence in [
-                "Before every hosted dispatch",
-                "source area",
-                "previously green gates",
-                "accepted source SHA",
-                "run ID",
-                "existing repository Handoff verification",
-                "machine-checkable",
-                "candidate lineage",
-                "filtered/subtest Runner receipt",
-                "Unknown or cross-cutting",
+            assert!(bootstrap.len() < 2_200, "bootstrap unexpectedly eager: {} bytes", bootstrap.len());
+            for required in [
+                "efficient-continuous-delivery",
+                "No invalidation -> no rerun",
+                "one coherent edit batch",
+                "only invalidated hosted gates",
+                "build once",
+                "same artifact",
+                "Shrimp",
             ] {
-                assert!(bootstrap.contains(evidence), "missing delivery evidence invariant: {evidence}");
+                assert!(bootstrap.contains(required), "missing compact delivery invariant: {required}");
             }
         }
     }

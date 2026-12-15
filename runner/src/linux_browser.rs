@@ -22,8 +22,8 @@ struct Browser {
     observer: super::linux_browser_targets::Observer,
     pages: Arc<StdMutex<super::linux_browser_targets::Pages>>,
 }
-// A local fixture/development owner must not leave Chrome or Xvfb orphaned
-// when startup fails. Installed ownership is the systemd service cgroup.
+// A local fixture/development owner must not leave Chrome orphaned when startup
+// fails. Installed ownership is the transient systemd service cgroup.
 struct DisplayChild(Child);
 impl std::ops::Deref for DisplayChild {
     type Target = Child;
@@ -162,15 +162,16 @@ pub(crate) async fn endpoint() -> Result<String> {
     Ok(browser.endpoint.clone())
 }
 
-// The root bridge already exists for the updater. Use it to put the same Chrome
-// process in its own systemd cgroup, outside the Runner's stop/restart boundary.
+// The root bridge already exists for the updater. Put the one persistent-profile
+// Chrome process in its own transient systemd cgroup so the Runner can reattach
+// without inventing a second browser owner.
 async fn start_managed(config: &Path, args: &[String]) -> Result<()> {
     fn quote(value: &str) -> String {
         format!("'{}'", value.replace('\'', "'\"'\"'"))
     }
     let keys = config.join("root-ssh");
     let mut command = format!(
-        "systemd-run --quiet --collect --unit={BROWSER_UNIT} --uid=developer --gid=developer --property=Type=exec --property=UMask=0077 --property=PrivateTmp=yes -- /usr/bin/xvfb-run --auto-servernum --server-args='-screen 0 1440x900x24 -nolisten tcp' /usr/bin/env"
+        "systemd-run --quiet --collect --unit={BROWSER_UNIT} --uid=developer --gid=developer --property=Type=exec --property=UMask=0077 --property=PrivateTmp=yes -- /usr/bin/env"
     );
     for arg in args {
         command.push(' ');
@@ -190,6 +191,22 @@ async fn start_managed(config: &Path, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+async fn stop_managed(config: &Path) -> Result<()> {
+    let keys = config.join("root-ssh");
+    let output = Command::new("/usr/bin/ssh")
+        .args(["-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+            "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=/dev/null"])
+        .arg(format!("-oUserKnownHostsFile={}", keys.join("known_hosts").display()))
+        .arg("-i").arg(keys.join("id_ed25519"))
+        .args(["root@127.0.0.1", &format!("systemctl stop {BROWSER_UNIT}")])
+        .kill_on_drop(true).output().await?;
+    if !output.status.success() {
+        bail!("BROWSER_STOP_FAILED: Developer root bridge could not stop {BROWSER_UNIT}: {}",
+            String::from_utf8_lossy(&output.stderr).trim());
+    }
+    Ok(())
+}
+
 async fn managed_endpoint(profile: &Path) -> Result<Option<(u32, String)>> {
     let output = Command::new("systemctl")
         .args(["show", "--property=MainPID", "--value", BROWSER_UNIT])
@@ -200,8 +217,8 @@ async fn managed_endpoint(profile: &Path) -> Result<Option<(u32, String)>> {
     }
     let pid: u32 = String::from_utf8(output.stdout)?.trim().parse()?;
     if pid == 0 { return Ok(None); }
-    // xvfb-run owns the service; Chrome is its descendant. Inspect the sole
-    // Chrome root for this profile instead of mistaking the wrapper for Chrome.
+    // The transient unit now owns Chrome directly. Still inspect the sole profile
+    // root so a stale or foreign process can never be mistaken for our browser.
     let roots = profile_roots(profile)?;
     if roots.len() != 1 { bail!("BROWSER_INSTANCE_MISMATCH: expected one Chrome profile owner"); }
     startup_update(|state| state.chrome_pid = Some(roots[0]));
@@ -214,8 +231,12 @@ async fn managed_endpoint(profile: &Path) -> Result<Option<(u32, String)>> {
     if !args.contains(&expected_profile.as_str()) || !args.contains(&"--remote-debugging-address=127.0.0.1") {
         bail!("BROWSER_INSTANCE_MISMATCH: managed Chrome has a different profile or listener");
     }
-    if !args.contains(&"--ozone-platform=x11") || args.iter().any(|arg| arg.starts_with("--headless")) {
-        bail!("BROWSER_RESTART_REQUIRED: close the previous Browser runtime cleanly; headful Xvfb is required");
+    if !args.contains(&"--ozone-platform=headless")
+        || !args.contains(&"--ozone-override-screen-size=1440,900")
+        || !args.contains(&"--window-size=1365,855")
+        || args.iter().any(|arg| arg.starts_with("--headless"))
+    {
+        bail!("BROWSER_RESTART_REQUIRED: close the previous Browser runtime cleanly; Developer requires Ozone Headless with canonical screen geometry");
     }
     verify_native_networking(&args)?;
     let port: u16 = args.iter().find_map(|arg| arg.strip_prefix("--remote-debugging-port="))
@@ -246,8 +267,8 @@ pub(crate) async fn existing_endpoint(config: &Path) -> Result<String> {
 
 
 
-// The Chrome/Xvfb service survives Runner restarts. Reconnect only its CDP observer;
-// rediscovery never starts another Chrome or substitutes a fresh profile.
+// The managed Chrome service may survive a Runner restart while a Developer-owned
+// page exists. Reconnect only its CDP observer; never launch a second profile owner.
 async fn attach_managed(
     config: &Path, profile: PathBuf, endpoint: String, current: &mut Option<Browser>,
 ) -> Result<String> {
@@ -360,6 +381,13 @@ pub(crate) async fn close_turn_targets(config: &Path, repository: &Path, session
         }
     }
     if !failures.is_empty() { bail!("BROWSER_TURN_CLEANUP_FAILED: {}", failures.join("; ")); }
+    let idle = browser.pages.lock().expect("Browser pages").inventory().is_empty();
+    if idle {
+        let managed = config == Path::new(INSTALLED_INSTANCE);
+        *current = None;
+        drop(current);
+        if managed { stop_managed(config).await?; }
+    }
     Ok(())
 }
 
@@ -411,8 +439,8 @@ fn profile_roots(profile: &Path) -> Result<Vec<u32>> {
 }
 
 fn is_chrome_profile_root(executable: &Path, cmdline: &[u8], expected_profile: &[u8]) -> bool {
-    // xvfb-run retains Chrome's arguments while waiting for it. Match the actual
-    // Chrome executable, not shells/env wrappers with the same profile argument.
+    // Match the actual Chrome executable, not shells/env wrappers that may carry
+    // the same profile argument while starting or supervising it.
     let args: Vec<_> = cmdline.split(|byte| *byte == 0).collect();
     executable.file_name().is_some_and(|name| name == "chrome")
         && args.contains(&expected_profile)
@@ -478,7 +506,7 @@ fn release_stalled_crashpad(chrome: u32) -> Result<()> {
             continue;
         }
         // The zygote cannot reap this dead child until its idle tracer releases
-        // it. Stop only that handler. Chrome, Xvfb and the profile stay in place.
+        // it. Stop only that handler. Chrome and the persistent profile stay in place.
         startup_stage("stalled_crashpad_recovery");
         let result = unsafe {
             libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), libc::SIGTERM, std::ptr::null::<libc::siginfo_t>(), 0)
@@ -564,10 +592,8 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
     let port = available_loopback_port()?;
     let endpoint = format!("http://127.0.0.1:{port}");
     let mut args = [
-            "--ozone-platform=x11",
-            // Mesa llvmpipe is a real GL implementation on Xvfb. Skip only
-            // Chromium software-renderer blocklist entry 3; retain other rules.
-            "--ignore-gpu-blocklist=3",
+            "--ozone-platform=headless",
+            "--ozone-override-screen-size=1440,900",
             "--window-size=1365,855",
             "--window-position=0,0",
             "--profile-directory=Default",
@@ -590,7 +616,7 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
     let mut child = if managed {
         start_managed(config, &args).await?;
         None
-    } else { Some(DisplayChild(Command::new("/usr/bin/xvfb-run").args(["--auto-servernum", "--server-args=-screen 0 1440x900x24 -nolisten tcp", "/usr/bin/env"]).args(&args)
+    } else { Some(DisplayChild(Command::new("/usr/bin/env").args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log)
@@ -598,7 +624,7 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
         .process_group(0)
         .spawn()
         .context(
-            "BROWSER_START_FAILED: install Google Chrome Stable, Xvfb and xauth",
+            "BROWSER_START_FAILED: install Google Chrome Stable",
         )?)) };
     let timeout = crate::core::runtime_config::RuntimeConfig::load(config)?
         .task_policy
@@ -837,8 +863,7 @@ mod tests {
             assert_eq!(parent[key], page[key], "target environment differs: {key}");
         }
         assert_eq!(page["webdriver"], false);
-        assert_eq!(page["webgl"], true, "WebGL unavailable: {page}");
-        assert_eq!(page["webgl2"], true, "WebGL2 unavailable: {page}");
+        assert!(!page["userAgent"].as_str().unwrap_or_default().contains("HeadlessChrome"));
         assert_eq!(page["marker"], "retained");
         assert!(page["cookie"].as_str().unwrap().contains("developer_browser_acceptance=retained"));
     }

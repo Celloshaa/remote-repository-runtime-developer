@@ -174,11 +174,11 @@
       }
     },
     {
-      "id": "generic-tasks-direct",
+      "id": "generic-tasks-targeted-direct",
       "client": "generic_mcp_client",
       "kind": "direct",
       "topic": "tasks",
-      "prompt": "Show the current Shrimp task plan for this session.",
+      "prompt": "Find the current delivery task for this session and show its full dependencies and verification details.",
       "expected": [
         {
           "tool": "invoke",
@@ -195,12 +195,24 @@
           "tool": "invoke",
           "arguments": {
             "lease": "LEASE_ALPHA",
-            "tool": "shrimp__list_tasks",
+            "tool": "shrimp__query_task",
             "arguments": {
-              "status": "all"
+              "query": "delivery dependencies verification",
+              "pageSize": 5
             }
           },
-          "capability": "shrimp__list_tasks"
+          "capability": "shrimp__query_task"
+        },
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "shrimp__get_task_detail",
+            "arguments": {
+              "taskId": "00000000-0000-4000-8000-000000000001"
+            }
+          },
+          "capability": "shrimp__get_task_detail"
         }
       ],
       "selected": [
@@ -219,12 +231,24 @@
           "tool": "invoke",
           "arguments": {
             "lease": "LEASE_ALPHA",
-            "tool": "shrimp__list_tasks",
+            "tool": "shrimp__query_task",
             "arguments": {
-              "status": "all"
+              "query": "delivery dependencies verification",
+              "pageSize": 5
             }
           },
-          "capability": "shrimp__list_tasks"
+          "capability": "shrimp__query_task"
+        },
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "shrimp__get_task_detail",
+            "arguments": {
+              "taskId": "00000000-0000-4000-8000-000000000001"
+            }
+          },
+          "capability": "shrimp__get_task_detail"
         }
       ]
     },

@@ -128,7 +128,7 @@ impl DeveloperServer {
             String::new()
         };
         format!(
-            "Post-tool review: independently assess finding, decision, milestone, verification, blocker, continuation, Handoff changed/unchanged, Turn continue/close, Runner Memory none/handled (verified machine facts only). With the next invoke/finalize_turn/close_repository, carry review, changed handoff_delta, next_action and review_of={link} when non-null. No acknowledgement-only call.{run_guidance}"
+            "Post-tool review: next invoke/finalize/close must use review_of={link} and carry review, changed handoff_delta and next_action; no acknowledgement-only call.{run_guidance}"
         )
     }
 
@@ -412,16 +412,17 @@ impl ServerHandler for DeveloperServer {
             let cleanup_errors = crate::turn_resources::reconcile(&self.runner).await;
             crate::server::notify_repository_outputs(&self.runner);
             let resources = crate::turn_resources::snapshot(&self.runner.config_dir, &self.runner.leases, cleanup_errors).await;
-            let mut rows = vec!["Resources: PID | process | RSS MiB | CPU% (one core) | service; ? = no prior sample".to_owned()];
-            if let Some(processes) = resources["processes"].as_array() {
-                for process in processes {
-                    rows.push(format!("{} | {} | {:.1} | {} | {}", process["pid"],
-                        process["name"].as_str().unwrap_or("?"),
-                        process["rss_bytes"].as_u64().unwrap_or(0) as f64 / 1048576.0,
-                        process["cpu_percent"].as_f64().map(|cpu| format!("{cpu:.1}")).unwrap_or("?".into()),
-                        process["service"].as_str().unwrap_or("no service attribution")));
-                }
-            }
+            let server = &resources["server"];
+            let storage = |used: &str, total: &str, percent: &str| match (
+                server[used].as_u64(), server[total].as_u64(), server[percent].as_f64()
+            ) {
+                (Some(used), Some(total), Some(percent)) => format!("{:.1}/{:.1} GiB ({percent:.1}%)", used as f64 / 1073741824.0, total as f64 / 1073741824.0),
+                _ => "?".to_owned(),
+            };
+            let cpu = server["cpu_percent"].as_f64().map(|value| format!("{value:.1}%")).unwrap_or_else(|| "?".to_owned());
+            let mut rows = vec![format!("Server: RAM {} | CPU {} | Disk {}",
+                storage("ram_used_bytes", "ram_total_bytes", "ram_percent"), cpu,
+                storage("disk_used_bytes", "disk_total_bytes", "disk_percent"))];
             if let Some(errors) = resources["cleanup_errors"].as_array() {
                 for error in errors { rows.push(format!("Cleanup incomplete: {}", error.as_str().unwrap_or("unknown"))); }
             }

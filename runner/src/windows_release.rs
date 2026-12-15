@@ -156,10 +156,12 @@ fn release_definition(server: &str, activation: &str) -> Result<ServerConfig> {
             "args": [],
             "env": {
                 "DATA_DIR": ".developer/planner",
-                "TEMPLATES_USE": "en"
+                "TEMPLATES_USE": "en",
+                "ENABLE_GUI": "false"
             },
             "tools": [
                 "list_tasks",
+                "query_task",
                 "get_task_detail",
                 "split_tasks",
                 "update_task",

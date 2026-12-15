@@ -2614,13 +2614,18 @@ impl Runtime {
     pub fn capability_summary(&self) -> Value {
         let mcp_tools = self.routes.len();
         let native_tools = self.catalog.len().saturating_sub(mcp_tools);
+        let cards = self.capability_cards().into_iter().map(|card| json!({
+            "name": card.get("name").cloned().unwrap_or(Value::Null),
+            "state": card.get("state").cloned().unwrap_or(Value::Null),
+        })).collect::<Vec<_>>();
         json!({
             "catalog_revision": self.capability_index.revision,
             "native_tools": native_tools,
             "mcp_tools": mcp_tools,
             "skills": self.skill_descriptions.len(),
             "discovery_tool": "discover_tools",
-            "cards": self.capability_cards(),
+            "discovery": "Need any capability, tool or Skill? Query discover_tools in natural language; Workers AI semantic ranking searches the current catalog with lexical fallback. Exact-name lookup returns the authoritative schema. Do not assume a capability is unavailable before querying.",
+            "cards": cards,
         })
     }
 

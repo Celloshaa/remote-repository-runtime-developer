@@ -86,7 +86,7 @@ fn definitions(
         args.extend(extra.into_iter().map(str::to_owned));
         let mut definition = json!({"lifecycle":"release","execution_binding":binding,"command":node,"args":args,"env":{}});
         if name == "shrimp" {
-            definition["env"] = json!({"DATA_DIR":".developer/planner","TEMPLATES_USE":"en"});
+            definition["env"] = json!({"DATA_DIR":".developer/planner","TEMPLATES_USE":"en","ENABLE_GUI":"false"});
         }
         if name == "terminal" {
             definition["tools"] = json!(crate::core::runtime_config::PTY_TOOLS);
@@ -123,6 +123,15 @@ fn matches_previous_bundle(
     version: Option<&str>,
 ) -> Result<bool> {
     let Some(mut expected) = previous.cloned() else { return Ok(false); };
+
+    // 2.5.29 makes the already-off Shrimp GUI intent explicit. Accept only the
+    // exact legacy release-owned definition without this newly additive field.
+    if name == "shrimp"
+        && version.and_then(|value| semver::Version::parse(value).ok())
+            .is_some_and(|value| value < semver::Version::new(2, 5, 29))
+    {
+        expected.env.remove("ENABLE_GUI");
+    }
     // 2.5.19 replaces the bundle's former unfiltered GitHub catalog. The
     // receipt owns the old paths; every other configuration field must match.
     if name == "github" && existing.tools.is_none()

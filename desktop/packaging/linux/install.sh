@@ -10,6 +10,7 @@ fi
 test "$(id -u)" -eq 0 || { printf '%s\n' 'Installation requires root.' >&2; exit 1; }
 release=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 exec python3 -c '
+import ctypes
 import fcntl
 import hashlib
 import json
@@ -81,12 +82,18 @@ def install_file(path, content, mode):
         staged.chmod(mode)
         staged.rename(path)
 
-def ensure_browser_dependency():
-    if not shutil.which("Xvfb") or not shutil.which("xvfb-run") or not shutil.which("xauth") or not Path("/usr/lib/x86_64-linux-gnu/dri/swrast_dri.so").is_file():
+def ensure_runtime_dependencies():
+    try:
+        ctypes.CDLL("libatomic.so.1")
+    except OSError:
         if not shutil.which("apt-get"):
-            fail("Install Xvfb, xvfb-run and xauth before installing Developer")
+            fail("Install libatomic1 before installing Developer")
         run("apt-get", "update")
-        run("apt-get", "install", "-y", "--no-install-recommends", "xvfb", "xauth", "libgl1-mesa-dri", "libegl-mesa0", "libglx-mesa0")
+        run("apt-get", "install", "-y", "--no-install-recommends", "libatomic1")
+        try:
+            ctypes.CDLL("libatomic.so.1")
+        except OSError as error:
+            fail("Developer Node runtime dependency libatomic.so.1 is unavailable after provisioning: " + str(error))
     chrome = Path("/usr/bin/google-chrome-stable")
     if chrome.is_file() and os.access(chrome, os.X_OK):
         return
@@ -242,14 +249,17 @@ with (root / ".install.lock").open("a") as lock:
         fail("Installed release does not match the verified package")
     skill_assets = destination / "skills" / "efficient-continuous-delivery"
     skill_target = state / "skills" / skill_assets.name
-    if not skill_target.exists() and not skill_target.is_symlink():
-        if not (skill_assets / "SKILL.md").is_file():
-            fail("The verified package is missing the required Developer skill")
-        run("runuser", "-u", "developer", "--", "mkdir", "-p", skill_target.parent)
-        run("runuser", "-u", "developer", "--", "cp", "-R", skill_assets, skill_target)
+    if not (skill_assets / "SKILL.md").is_file():
+        fail("The verified package is missing the required Developer skill")
+    run("runuser", "-u", "developer", "--", "mkdir", "-p", skill_target.parent)
+    if skill_target.is_symlink() or skill_target.is_file():
+        skill_target.unlink()
+    elif skill_target.exists():
+        shutil.rmtree(skill_target)
+    run("runuser", "-u", "developer", "--", "cp", "-R", skill_assets, skill_target)
     if not (skill_target / "SKILL.md").is_file():
         fail("The installed Developer skill is incomplete")
-    ensure_browser_dependency()
+    ensure_runtime_dependencies()
     configure_browser_policy()
     binary = destination / "developer"
     owner = ("runuser", "-u", "developer", "--", binary)

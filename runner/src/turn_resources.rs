@@ -100,6 +100,51 @@ pub(crate) async fn quiesce_idle_resources(runner: &crate::server::Runner, now: 
 }
 
 #[cfg(target_os = "linux")]
+fn server_totals() -> Value {
+    let memory = std::fs::read_to_string("/proc/meminfo").ok().and_then(|text| {
+        let mut total = None;
+        let mut available = None;
+        for line in text.lines() {
+            let mut parts = line.split_whitespace();
+            match parts.next()? {
+                "MemTotal:" => total = parts.next().and_then(|value| value.parse::<u64>().ok()).map(|value| value * 1024),
+                "MemAvailable:" => available = parts.next().and_then(|value| value.parse::<u64>().ok()).map(|value| value * 1024),
+                _ => {}
+            }
+        }
+        total.zip(available).map(|(total, available)| (total.saturating_sub(available), total))
+    });
+    let cpu = std::fs::read_to_string("/proc/stat").ok().and_then(|text| {
+        let values = text.lines().next()?.split_whitespace().skip(1)
+            .map(str::parse::<u64>).collect::<Result<Vec<_>, _>>().ok()?;
+        let total = values.iter().copied().sum::<u64>();
+        let idle = values.get(3).copied().unwrap_or(0).saturating_add(values.get(4).copied().unwrap_or(0));
+        (total > 0).then(|| ((total.saturating_sub(idle) as f64 / total as f64) * 1000.0).round() / 10.0)
+    });
+    let disk = {
+        let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        let ok = unsafe { libc::statvfs(b"/\0".as_ptr().cast(), stats.as_mut_ptr()) } == 0;
+        ok.then(|| unsafe { stats.assume_init() }).map(|stats| {
+            let block = if stats.f_frsize > 0 { stats.f_frsize as u64 } else { stats.f_bsize as u64 };
+            let total = (stats.f_blocks as u64).saturating_mul(block);
+            let available = (stats.f_bavail as u64).saturating_mul(block);
+            (total.saturating_sub(available), total)
+        })
+    };
+    let percent = |pair: Option<(u64, u64)>| pair.and_then(|(used, total)|
+        (total > 0).then(|| ((used as f64 / total as f64) * 1000.0).round() / 10.0));
+    json!({
+        "ram_used_bytes": memory.map(|pair| pair.0),
+        "ram_total_bytes": memory.map(|pair| pair.1),
+        "ram_percent": percent(memory),
+        "cpu_percent": cpu,
+        "disk_used_bytes": disk.map(|pair| pair.0),
+        "disk_total_bytes": disk.map(|pair| pair.1),
+        "disk_percent": percent(disk),
+    })
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) async fn snapshot(config: &Path, leases: &crate::lease::LeaseMap, cleanup_errors: Vec<String>) -> Value {
     type Samples = HashMap<u32, (u64, u64)>; // start ticks, CPU ticks; PID reuse is not a sample.
     static PREVIOUS: OnceLock<Mutex<Option<(Instant, Samples)>>> = OnceLock::new();
@@ -159,7 +204,7 @@ pub(crate) async fn snapshot(config: &Path, leases: &crate::lease::LeaseMap, cle
     processes.sort_by_key(|row| std::cmp::Reverse(row["rss_bytes"].as_u64().unwrap_or(0)));
     *previous = Some((now, samples));
     json!({"cpu_interval_seconds":elapsed,"cpu_basis":"one logical CPU; null until two matching process samples",
-        "processes":processes,"cleanup_errors":cleanup_errors})
+        "processes":processes,"server":server_totals(),"cleanup_errors":cleanup_errors})
 }
 
 #[cfg(target_os = "linux")]
