@@ -519,7 +519,6 @@ impl Capture {
         target.session.changed.notify_waiters();
         Ok(())
     }
-    }
     fn reference(
         &self,
         target: &Target,
