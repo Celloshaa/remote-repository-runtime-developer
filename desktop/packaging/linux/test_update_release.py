@@ -51,30 +51,30 @@ class BrowserDisplayTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             UPDATER.artifact_identity(url, "7", "owner/repo")
 
-    def test_existing_display_stack_requires_no_install(self) -> None:
-        with mock.patch.object(UPDATER.shutil, "which", return_value="/usr/bin/tool"), mock.patch.object(UPDATER.Path, "is_file", return_value=True), mock.patch.object(UPDATER, "run") as run:
-            UPDATER.ensure_browser_display_dependency()
+    def test_existing_node_atomic_runtime_requires_no_install(self) -> None:
+        with mock.patch.object(UPDATER.ctypes, "CDLL", return_value=object()), mock.patch.object(UPDATER, "run") as run:
+            UPDATER.ensure_node_runtime_dependency()
             run.assert_not_called()
 
-    def test_missing_stack_installs_minimal_display_and_mesa(self) -> None:
-        installed = False
-
-        def which(tool):
-            return "/usr/bin/" + tool if tool == "apt-get" or installed else None
-
-        def install(*args):
-            nonlocal installed
-            if "install" in args:
-                installed = True
-
-        with mock.patch.object(UPDATER.shutil, "which", side_effect=which), mock.patch.object(UPDATER, "run", side_effect=install) as run:
-            UPDATER.ensure_browser_display_dependency()
-            run.assert_any_call("apt-get", "install", "-y", "--no-install-recommends", "xvfb", "xauth", "libgl1-mesa-dri", "libegl-mesa0", "libglx-mesa0")
+    def test_missing_node_atomic_runtime_installs_libatomic1(self) -> None:
+        with (
+            mock.patch.object(UPDATER.ctypes, "CDLL", side_effect=[OSError("missing"), object()]),
+            mock.patch.object(UPDATER.shutil, "which", return_value="/usr/bin/apt-get"),
+            mock.patch.object(UPDATER, "run") as run,
+        ):
+            UPDATER.ensure_node_runtime_dependency()
+        self.assertEqual(
+            run.call_args_list,
+            [
+                mock.call("apt-get", "update"),
+                mock.call("apt-get", "install", "-y", "--no-install-recommends", "libatomic1"),
+            ],
+        )
 
     def test_missing_package_manager_fails_before_activation(self) -> None:
-        with mock.patch.object(UPDATER.shutil, "which", return_value=None):
-            with self.assertRaisesRegex(RuntimeError, "Install Xvfb"):
-                UPDATER.ensure_browser_display_dependency()
+        with mock.patch.object(UPDATER.ctypes, "CDLL", side_effect=OSError("missing")), mock.patch.object(UPDATER.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "Install libatomic1"):
+                UPDATER.ensure_node_runtime_dependency()
 
 
 class DevelopmentActivationTests(unittest.TestCase):
@@ -390,6 +390,7 @@ class OnlineSurfaceTests(unittest.TestCase):
                 side_effect=lambda *args, **kwargs: events.append("local-pointer"),
             ),
             mock.patch.object(UPDATER, "atomic_copy"),
+            mock.patch.object(UPDATER, "sync_delivery_skill") as sync_skill,
             mock.patch.object(UPDATER, "configure_components") as configure,
             mock.patch.object(
                 UPDATER,
@@ -401,6 +402,7 @@ class OnlineSurfaceTests(unittest.TestCase):
 
         self.assertLess(events.index("hosted"), events.index("local-pointer"))
         configure.assert_called_once_with(previous, previous_release)
+        sync_skill.assert_called_once_with(previous)
         self.assertEqual(result["source_sha"], previous_sha)
 
 if __name__ == "__main__":
