@@ -508,16 +508,17 @@ impl Capture {
             .clone()
     }
     fn append(&self, target: &Target, boundary: Boundary) -> Result<()> {
+        let root = super::root(&target.config, &target.repository)?;
+        super::private_directory(&target.config.join("activity"))?;
+        super::private_directory(&root)?;
         super::append(
-            &super::file(
-                &super::root(&target.config, &target.repository)?,
-                &target.session.id,
-            )?,
+            &super::file(&root, &target.session.id)?,
             &Record::Transport { boundary },
             None,
         )?;
         target.session.changed.notify_waiters();
         Ok(())
+    }
     }
     fn reference(
         &self,
