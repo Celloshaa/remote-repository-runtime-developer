@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
-const BOOTSTRAP: &str = "Developer engineering kernel: current user requirements, repository authorities, and verified provider/protocol evidence govern. For nontrivial changes, use evidence before mutation. Keep Shrimp as task-state authority. Preserve user work and credentials, keep unsupported constraints explicit, and run appropriate verification before completion.";
+const BOOTSTRAP: &str = "Developer engineering kernel: current user requirements, repository authorities, and verified provider/protocol evidence govern. For nontrivial changes, use evidence before mutation. Observation != implementation requirement: treat symptoms/examples as evidence, prove native/upstream behavior first, remove or simplify our layer when it blocks the native capability, and report a verified native limitation instead of inventing a feature unless the owner explicitly requests one or another binding requirement requires it. Keep Shrimp as task-state authority. Preserve user work and credentials, keep unsupported constraints explicit, and run appropriate verification before completion.";
 
 const CONTINUITY: &str = "Repository continuity: on the first Turn of a new conversation, read the returned Handoff and Onboarding before normal work. Keep Handoff as the single current-state continuation authority and Onboarding as stable product/architecture/operations knowledge; update only changed facts, preserve exact evidence, and never duplicate chronology into either document.";
 

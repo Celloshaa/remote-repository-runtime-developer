@@ -23,6 +23,15 @@ Read the workflow inputs, push the intended ref, and verify the exact SHA. Run o
 
 Before every hosted dispatch, record in the existing repository Handoff verification: the exact property/risk invalidated by the diff, the source area that invalidated it, the cheapest trusted hosted scope, and previously green gates that remain valid and will not be rerun. After the gate, record the accepted source SHA, scope, run ID and result there. A localized failure fix invalidates only its affected property and downstream evidence. Do not create a second gate ledger.
 
+## Native-first requirement interpretation
+
+- **Observation != implementation requirement.** Treat user-reported symptoms, examples, screenshots, surprising behavior, and hypotheses as evidence to investigate, not automatic authorization to add a feature or workaround.
+- Before adding custom behavior around an external tool, library, framework, provider, protocol, platform, or existing subsystem, prove its native/upstream behavior and supported configuration/API first. Separately identify what our integration adds, overrides, blocks, masks, transforms, or duplicates.
+- If native behavior already satisfies the owner's intent and our integration prevents or distorts it, prefer deleting, disabling, or simplifying our layer and using the native capability directly. Configuration or removal is preferred over another wrapper, patch, compatibility path, or synthetic subsystem.
+- If the native/upstream capability does not provide the observed behavior, report that as a verified limitation. Do not invent a new feature by default. Implement additional behavior only when the owner explicitly requests it or another independently binding requirement with valid provenance requires it.
+- Do not collapse a general fidelity/correctness complaint into the user's example. A password, selection, viewport, retry, timeout, rendering, or other example remains evidence of the broader issue unless the owner explicitly scopes the task to that example.
+- Keep four things distinct in reasoning and handoff state: **observation**, **binding requirement**, **verified native capability/limitation**, and **implementation choice**. Never promote one into another without evidence.
+- Patch upstream/package internals only after proving that documented/native configuration cannot satisfy the binding requirement and that the patch is the smallest justified intervention.
 
 ## Fast inner loop and release loop
 

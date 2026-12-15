@@ -7,6 +7,7 @@ For this repository:
 - Shrimp is the sole persistent implementation-planning authority. Superpowers may assist brainstorming, debugging, TDD, review, and verification, but must not create a parallel persistent plan or planning database.
 - Use the existing Evidence-Governed Engineering discipline for significant Developer self-development, provider/protocol changes, architecture decisions, production-readiness claims, and material local constraints.
 - Reuse existing GitNexus, LSP, MCP Inspector, browser/repository tooling, tests, and Rust xtask gates when materially useful; do not duplicate or reconfigure them without demonstrated need.
+- Observation != implementation requirement. Treat symptoms/examples as evidence, prove native/upstream behavior and supported configuration before adding custom behavior, prefer removing/simplifying our integration when it obstructs native capability, and report verified native limitations instead of inventing features without an explicit owner or independently binding requirement.
 - Use current official MCP/OpenAI specifications when MCP behavior changes.
 - Verify deployed/live behavior before readiness claims when deployment is in scope.
 - Do not build, test, package, promote, install, or modify mobile/ARM unless the owner explicitly requests it.
